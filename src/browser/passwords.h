@@ -8,7 +8,8 @@ enum { BROWSER_ORIGIN_MAX = 256 };
 
 /** Offers to save sign-ins and fills saved ones, using a script isolated from pages. */
 typedef struct BrowserPasswords {
-    Ca_Div *bar;
+    Ca_Div *card;
+    Ca_Label *title;
     Ca_Label *question;
     BrowserCredential pending;
     char pending_origin[BROWSER_ORIGIN_MAX];
@@ -22,7 +23,7 @@ typedef struct BrowserPasswords {
 /** Returns the page script to isolate in each web view, or NULL without a password store. */
 const char *browser_passwords_script(void);
 
-/** Builds the hidden save prompt into the active container. */
+/** Builds the hidden save card, which floats above the page, into the active container. */
 void browser_passwords_build(BrowserPasswords *passwords);
 
 /** Handles a message the isolated script sent from a page at origin in view. */

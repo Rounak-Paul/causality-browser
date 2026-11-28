@@ -1,24 +1,32 @@
-# Browser chrome and Start Page
+# Browser UI
 
-- `src/browser/window.c` builds the shared bottom dock, native Start Page, and
-  browser command menu beside the tab rail. The custom title bar still
-  reports the active WebView title. The address field shows Go, Reload, or
-  Stop based on editing and page state.
-- `src/browser/address.c` keeps CLI and native navigation validation separate
-  from typed address-or-search routing. Search queries are UTF-8 byte encoded
-  for DuckDuckGo when submitted.
-- The address field uses Causality's editing (`select_on_focus`), a context
-  menu, and inline completion from `browser_places_complete`; `window.c` keeps
-  the full address behind an accepted host completion.
-- The menu owns Start Page, copy address, page zoom, and preset theme commands.
-  It fills the workspace when the area to the right of the rail is narrower
-  than 566 logical pixels. Both layouts keep the native WebViews alive.
-- The Start Page swaps visibility with the WebView wrapper around about:blank
-  and participates in the WebView's back and forward history.
-- `src/appearance/theme.c` uses proportional OS fonts when available through
-  the public Causality instance descriptor. Causality supplies icon glyphs
-  and the fallback typography. No font assets are required beside the binary.
-- Universal macOS Release build passed. A macOS integration check clicked
-  through the Start Page, navigation, menu, zoom, clipboard, and theme at
-  1000- and 480-pixel widths. Address routing and strict C syntax checks
-  passed. Windows and Linux UI behavior has not been runtime-tested.
+Identity (keep): Causality title bar, slim tab rail, rounded page, and the
+floating bottom island. The user rejected a conventional top toolbar with a
+native frame.
+
+## Modules
+- `browser/window.c`: coordinator. Owns state; `on_command` is the single
+  dispatcher for island, rail, menu and keys. `update_surface` picks web page,
+  Start Page or library.
+- `browser/commands.c`: shortcut table. `system/shortcuts_mac.m` routes it
+  while WebKit has focus.
+- `browser/tabs.c`: tab and group model, no widgets besides page hosts.
+- `ui/sidebar.c` rail, `ui/toolbar.c` island and suggestions, `ui/menu.c`,
+  `ui/notices.c`, `ui/start_page.c`, `ui/library.c`, `ui/site_icon.c`.
+- `browser/favicons.c` plus `system/favicon_mac.m`: icons by host, cached raw.
+- `appearance/theme.c`: all CSS and the Dark, Light, Dusk palettes.
+
+## Causality behaviors relied on
+- `floating` divs are cut out of native web views; panels open upward.
+- Pages use the full frame under the island (`floating` + `scroll_through`); do
+  not inset page content, the user rejected pages ending short.
+- `flex-basis: 0` means content size, so shared columns use `1px`.
+- `max-width` does not centre; use a centred row with a shrinking basis.
+- `ca_div_screen_rect` takes divs only, not widgets.
+
+## Verification
+Scratch harness drives `browser_run` with synthetic events and
+`ca_window_capture` (Causality layer only, never page pixels). Synthetic input
+must also fake `+[NSEvent pressedMouseButtons]` and `mouseLocation`, which the
+title-bar and resize passes read. Not verified: island over a real rendered
+page, scroll forwarding, favicons from real sites, Windows and Linux.

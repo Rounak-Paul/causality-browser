@@ -3,20 +3,30 @@ add_executable(causality-browser
     appearance/theme.c
     appearance/theme_preferences.c
     browser/address.c
-    browser/library.c
+    browser/commands.c
+    browser/favicons.c
     browser/passwords.c
     browser/places.c
     browser/session.c
     browser/tabs.c
     browser/window.c
     system/data_path.c
+    ui/library.c
+    ui/menu.c
+    ui/notices.c
+    ui/sidebar.c
+    ui/site_icon.c
+    ui/start_page.c
+    ui/toolbar.c
+    ui/widgets.c
 )
 
 target_link_libraries(causality-browser PRIVATE causality)
 target_compile_definitions(causality-browser PRIVATE BROWSER_VERSION="${PROJECT_VERSION}")
 
 if(APPLE)
-    set(BROWSER_MAC_SOURCES chrome/page_overlay_mac.m system/external_url_mac.m
+    set(BROWSER_MAC_SOURCES system/shortcuts_mac.m system/external_url_mac.m
+        system/favicon_mac.m
         system/web_platform_mac.m system/credentials_mac.m system/notifications_mac.m)
     target_sources(causality-browser PRIVATE ${BROWSER_MAC_SOURCES})
     set_source_files_properties(${BROWSER_MAC_SOURCES} PROPERTIES COMPILE_OPTIONS -fobjc-arc)
@@ -45,7 +55,8 @@ elseif(WIN32)
 endif()
 
 if(NOT APPLE)
-    target_sources(causality-browser PRIVATE chrome/page_overlay_stub.c system/external_url_stub.c
+    target_sources(causality-browser PRIVATE system/shortcuts_stub.c system/external_url_stub.c
+        system/favicon_stub.c
         system/web_platform_stub.c system/credentials_stub.c
         system/notifications_stub.c)
 endif()

@@ -1,6 +1,7 @@
 #pragma once
 
-#include "places.h"
+#include "../browser/favicons.h"
+#include "../browser/places.h"
 
 #include <causality.h>
 
@@ -14,17 +15,20 @@ typedef struct BrowserLibraryRow {
     char *url;
 } BrowserLibraryRow;
 
-/** A searchable panel over the history and bookmarks. */
+/** A searchable page over the history and bookmarks. */
 struct BrowserLibrary {
     BrowserPlaces *places;
+    BrowserFavicons *favicons;
     Ca_Div *panel;
     Ca_Div *list;
     Ca_TextInput *search;
     Ca_Button *bookmarks_tab;
     Ca_Button *history_tab;
     Ca_Button *clear;
+    Ca_Label *title;
     BrowserLibraryRow rows[BROWSER_LIBRARY_ROWS];
     unsigned revision;
+    unsigned icon_revision;
     bool history;
     bool open;
     bool dirty;
@@ -34,13 +38,13 @@ struct BrowserLibrary {
     void *data;
 };
 
-/** Builds the hidden panel into the active container. places and callbacks must be set. */
+/** Builds the hidden page into the active container. places, favicons and callbacks must be set. */
 void browser_library_build(BrowserLibrary *library);
 
 /** Shows the history or the bookmarks. */
 void browser_library_show(BrowserLibrary *library, bool history);
 
-/** Hides the panel without invoking its close callback. */
+/** Hides the page without invoking its close callback. */
 void browser_library_hide(BrowserLibrary *library);
 
 /** Refreshes the visible rows after input, search, or data changes. Call once per frame. */

@@ -66,7 +66,7 @@ static void dismiss(BrowserPasswords *passwords)
 {
     wipe(&passwords->pending, sizeof(passwords->pending));
     passwords->pending_origin[0] = '\0';
-    ca_set_hidden(passwords->bar, true);
+    ca_set_hidden(passwords->card, true);
 }
 
 /** Saves the offered sign-in. */
@@ -89,19 +89,22 @@ static void on_decline(Ca_Button *button, void *data)
 
 void browser_passwords_build(BrowserPasswords *passwords)
 {
-    passwords->bar = ca_div_begin(&(Ca_DivDesc){
-        .direction = CA_HORIZONTAL, .style = "prompt-bar", .hidden = true,
+    passwords->card = ca_div_begin(&(Ca_DivDesc){
+        .direction = CA_VERTICAL, .style = "popover card", .hidden = true, .floating = true,
+        .position = CA_POSITION_ABSOLUTE, .z_index = 28,
     });
-    passwords->question = ca_text(&(Ca_TextDesc){.style = "prompt-text", .wrap = true});
+    passwords->title = ca_text(&(Ca_TextDesc){.text = "Save password?", .style = "card-title"});
+    passwords->question = ca_text(&(Ca_TextDesc){.style = "card-text", .wrap = true});
+    ca_div_begin(&(Ca_DivDesc){.direction = CA_HORIZONTAL, .style = "card-actions"});
     ca_btn_begin(&(Ca_BtnDesc){
-        .text = "Save", .style = "prompt-button", .on_click = on_save, .click_data = passwords,
+        .text = "Not now", .style = "action", .on_click = on_decline, .click_data = passwords,
     });
     ca_btn_end();
     ca_btn_begin(&(Ca_BtnDesc){
-        .text = "Not now", .style = "prompt-button", .on_click = on_decline,
-        .click_data = passwords,
+        .text = "Save", .style = "primary", .on_click = on_save, .click_data = passwords,
     });
     ca_btn_end();
+    ca_div_end();
     ca_div_end();
 }
 
@@ -165,11 +168,11 @@ static void offer(BrowserPasswords *passwords, const char *origin,
     passwords->pending = *submitted;
     snprintf(passwords->pending_origin, sizeof(passwords->pending_origin), "%s", origin);
     char question[BROWSER_ORIGIN_MAX + BROWSER_USERNAME_MAX + 64];
-    snprintf(question, sizeof(question), "%s password for %s%s%s?",
-             known ? "Update the" : "Save the", submitted->username,
+    snprintf(question, sizeof(question), "%s%s%s", submitted->username,
              *submitted->username ? " on " : "", origin);
+    ca_set_text(passwords->title, known ? "Update password?" : "Save password?");
     ca_set_text(passwords->question, question);
-    ca_set_hidden(passwords->bar, false);
+    ca_set_hidden(passwords->card, false);
 }
 
 void browser_passwords_receive(BrowserPasswords *passwords, Ca_WebView *view,

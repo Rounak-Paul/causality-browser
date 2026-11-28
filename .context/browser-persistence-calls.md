@@ -7,7 +7,7 @@
 - `tabs.c` restores tabs unloaded and restores state or URL on first selection.
   `on_event(tab, ...)` observes every tab; `window.c` filters active-tab chrome.
 - `browser/places.c`: history (5000, deduplicated, oldest first) and bookmarks.
-  `browser/library.c`: panel replacing `page_surface`, rebuilt on `revision`.
+  `ui/library.c`: page replacing the web surface, rebuilt on `revision`.
 - `browser/passwords.c`: isolated-world script, save prompt, fill by origin.
   Secrets in `system/credentials_mac.m` (generic keychain items).
 - Notifications: Causality supplies the page API and per-site permission;

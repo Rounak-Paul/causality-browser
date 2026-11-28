@@ -1,38 +1,66 @@
 # Causality Browser
 
-A desktop browser foundation built on Causality's native WebView. The
-bottom address dock and Start Page open websites or search with DuckDuckGo.
-The address field's trailing control switches between Go, Reload, and Stop.
-Pages that open another window get a tab, which they can message and close.
-A bell on a background tab means it is waiting to show a dialog. Downloads
-save to the Downloads folder, and mail and telephone links open in the
-system's default app. Linked popups, queued dialogs, downloads, and external links
-are macOS features.
+A desktop browser built on Causality's native WebView. Pages fill a rounded
+frame beside a slim tab rail, and a floating **island** at the bottom holds
+navigation, the address bar and the menu. On macOS the island floats over the
+full-height page, covering what lies directly beneath it, and scrolling over it
+scrolls the page; elsewhere it sits in a strip below the page.
 
-The Causality title bar and tab panel share a solid theme color. The page
-sits inside a rounded frame with a thin edge and slim right and bottom
-gutters. The Causality address dock floats over the page on macOS 26 and
-later. Other builds place it in a compact bottom lane.
+## The island
 
-## Address bar
+It holds Back, Forward, the address bar with the bookmark star and
+Reload or Stop, the **…** menu and a load progress line. Panels open upward
+from it.
 
-Clicking the address bar selects it; click again to place the cursor, drag to
-select, double-click for a word and triple-click for everything. Typing
-completes from bookmarks and history, with the added part selected. Standard
-editing, undo and redo shortcuts work, and a right-click offers cut, copy,
-paste, **Paste and go**, select all, undo and redo.
+Typing shows matching bookmarks and history; the arrow keys choose one and
+Enter opens it. The best match also completes inline. Clicking the address
+selects it, a second click places the cursor, double-click selects a word and
+triple-click everything. Right-click offers editing commands and **Paste and
+go**. Searches use DuckDuckGo.
+
+The **…** menu has new and reopened tabs, bookmarks and history, the Start
+Page, copy address, zoom, the **Dark**, **Light** and **Dusk** themes, and
+clearing of site permissions and saved passwords.
 
 ## Tabs
 
-Use **+** on the left tab panel to open a tab. The bottom **›** expands the rail to
-show tab titles and group names. **‹** returns to tab icons and folder tiles.
-Click a folder to show or hide its tabs.
+The rail shows site icons; **›** expands it to titles and group names and
+**‹** collapses it. Right-click a tab to reload, duplicate, group, move or
+close it. Drag a tab onto another to group them, or onto a group to move it.
+Right-click a group to rename it, open a tab inside, ungroup or close it.
 
-Drag one tab onto another to group them, or drop a tab onto an existing
-folder. In the expanded rail, the folder button next to **Tabs** can create
-a named group or move the active tab. A group's **+** opens a tab inside it,
-and **×** removes the group while keeping its tabs. An individual tab's **×**
-closes that tab.
+## Start Page and library
+
+A new tab shows search, your bookmarks and recently visited pages.
+**Bookmarks** and **History** open a searchable page, grouped by day, listing
+the newest 100 matches. Up to 5,000 visited addresses are kept.
+
+## Shortcuts
+
+Use Cmd on macOS and Ctrl elsewhere.
+
+| Keys | Action |
+|---|---|
+| Cmd+T / W | New tab / close tab |
+| Cmd+Shift+T | Reopen a closed tab |
+| Cmd+1–8, Cmd+9 | Select a tab, or the last one |
+| Ctrl+Tab, Cmd+Shift+] / [ | Next or previous tab |
+| Cmd+L / R | Address bar / reload |
+| Cmd+[ / ] | Back / forward |
+| Cmd+D | Bookmark the page |
+| Cmd+Shift+B, Cmd+Y | Bookmarks, history |
+| Cmd+Shift+H | Start Page |
+| Cmd + / - / 0 | Zoom in, out, reset |
+| Cmd+\ | Expand or collapse the tab rail |
+| Esc | Close a panel, abandon an edit or stop loading |
+
+## Pages
+
+Pages that open another window get a tab, which they can message and close.
+A bell on a background tab means it is waiting to show a dialog. Downloads
+save to the Downloads folder, and mail and telephone links open in the
+system's default app. Linked popups, queued dialogs, downloads and external
+links are macOS features.
 
 ## Between launches
 
@@ -54,13 +82,6 @@ permissions** in the **…** menu clears them. Open the app through Finder or
 `open`: if you run the executable from a terminal, macOS attributes the request
 to the terminal and can end the browser.
 
-## History and bookmarks
-
-**Bookmark this page** (Cmd/Ctrl+D) saves the current address. **Bookmarks**
-and **History** (Cmd/Ctrl+Y) open a searchable list of the newest 100 matches;
-**×** removes an entry and **Clear history** erases the history. Up to 5,000
-visited addresses are kept.
-
 ## Passwords (macOS)
 
 When you sign in on an HTTPS site, the browser offers to save the password in
@@ -74,13 +95,6 @@ A site that asks to notify you needs your approval, and macOS asks once to
 allow the app's notifications. Click a notification to return to its tab.
 Notifications arrive only while the browser is running with that page loaded;
 background push is not supported.
-
-## Appearance
-
-Open the **…** browser menu to return to the Start Page, copy the current
-address, or change page zoom. Under **Appearance**, choose **Dark**,
-**Light**, or **Dusk**. The palette applies immediately to the browser chrome
-and is saved for your next launch. Websites render their own styles.
 
 ## Build
 
