@@ -76,7 +76,8 @@ void browser_tabs_build_pages(BrowserTabs *tabs);
 /**
  * When WebView is supported, restores the saved tabs and groups. Restored pages load when
  * first selected. initial_url opens in its own selected tab and may be NULL; a Start Page is
- * created when there is nothing else to show. Call once every view of the tabs is built.
+ * created when there is nothing else to show. Call inside the window's UI build context once
+ * every view of the tabs is built.
  */
 void browser_tabs_open_session(BrowserTabs *tabs, const BrowserSession *session,
                                const char *initial_url);

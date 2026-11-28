@@ -746,9 +746,10 @@ static void build_window(BrowserWindow *browser, const char *initial_url)
     browser_notices_build(&browser->notices);
     browser_toolbar_build_suggestions(&browser->toolbar);
     ca_div_end();
-    ca_ui_end();
-    /* Selecting a restored tab updates every view, so tabs open after they all exist. */
+    /* Opening tabs builds their pages, which needs the UI context, and selecting one updates
+       every view, so they open last but before the tree is closed. */
     browser_tabs_open_session(&browser->tabs, &browser->restored, initial_url);
+    ca_ui_end();
 
     if (!current_page(browser)) {
         ca_set_disabled(browser->toolbar.address, true);
