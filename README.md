@@ -3,7 +3,11 @@
 A desktop browser foundation built on Causality's native WebView. The
 bottom address dock and Start Page open websites or search with DuckDuckGo.
 The address field's trailing control switches between Go, Reload, and Stop.
-Links that request another window open in a tab.
+Pages that open another window get a tab, which they can message and close.
+A bell on a background tab means it is waiting to show a dialog. Downloads
+save to the Downloads folder, and mail and telephone links open in the
+system's default app. Linked popups, queued dialogs, downloads, and external links
+are macOS features.
 
 The Causality title bar and tab panel share a solid theme color. The page
 sits inside a rounded frame with a thin edge and slim right and bottom

@@ -20,6 +20,55 @@ struct BrowserTabGroup {
     bool collapsed;
 };
 
+/** A tab waiting to be created once input and page callbacks have returned. */
+struct BrowserTabRequest {
+    BrowserTabRequest *next;
+    BrowserTabGroup *group;
+    BrowserTab *opener;
+    Ca_WebViewPopup *popup;
+    char *url;
+    bool select;
+};
+
+/** Frees a request, closing its page if no tab claimed it. */
+static void free_request(BrowserTabRequest *request)
+{
+    ca_webview_popup_discard(request->popup);
+    free(request->url);
+    free(request);
+}
+
+/**
+ * Appends a tab request and wakes the frame loop. Takes ownership of popup, and copies url,
+ * which may be NULL for the Start Page.
+ */
+static void queue_tab(BrowserTabs *tabs, BrowserTabGroup *group, BrowserTab *opener,
+                      Ca_WebViewPopup *popup, const char *url, bool select)
+{
+    BrowserTabRequest *request = calloc(1, sizeof(*request));
+    if (request && url && !popup) {
+        size_t length = strlen(url) + 1;
+        request->url = malloc(length);
+        if (request->url)
+            memcpy(request->url, url, length);
+    }
+    if (!request || (url && !popup && !request->url)) {
+        free(request);
+        ca_webview_popup_discard(popup);
+        tabs->on_error("Could not create a tab.", tabs->data);
+        return;
+    }
+    request->group = group;
+    request->opener = opener;
+    request->popup = popup;
+    request->select = select;
+    BrowserTabRequest **tail = &tabs->requests;
+    while (*tail)
+        tail = &(*tail)->next;
+    *tail = request;
+    ca_instance_wake();
+}
+
 /** Builds a rail button with an optional tooltip. */
 static Ca_Button *rail_button(const char *text, const char *style, const char *hint,
                               Ca_ClickFn click, void *data, bool disabled)
@@ -99,6 +148,7 @@ static void select_tab(BrowserTabs *tabs, BrowserTab *tab)
         ca_set_hidden(tabs->active->frame, true);
     }
     tabs->active = tab;
+    tab->attention = false;
     browser_tabs_show_start(tabs, tab->start);
     if (tabs->picking_group)
         show_group_picker(tabs, false);
@@ -123,16 +173,27 @@ void browser_tabs_show_start(BrowserTabs *tabs, bool start)
 
 void browser_tabs_new(BrowserTabs *tabs)
 {
-    if (!tabs->active)
-        return;
-    tabs->add_tab = true;
-    tabs->add_group = NULL;
-    tabs->pending_url[0] = '\0';
+    if (tabs->active)
+        queue_tab(tabs, NULL, NULL, NULL, NULL, true);
 }
 
 void browser_tabs_close_active(BrowserTabs *tabs)
 {
-    tabs->close_tab = tabs->active;
+    if (tabs->active)
+        tabs->active->closing = true;
+}
+
+/** Queues the window a page asked for, unless its address is one the browser refuses. */
+static void open_window(BrowserTab *tab, const Ca_WebViewEvent *event)
+{
+    BrowserTabs *tabs = tab->tabs;
+    bool blank = !*event->detail || strcmp(event->detail, BROWSER_START_URL) == 0;
+    bool allowed = blank || tabs->allow_navigation(tab->view, event->detail, NULL);
+    if (!allowed || (!event->popup && blank)) {
+        ca_webview_popup_discard(event->popup);
+        return;
+    }
+    queue_tab(tabs, tab->group, tab, event->popup, event->detail, tab == tabs->active);
 }
 
 /** Records page state and forwards events from the selected tab. */
@@ -144,7 +205,7 @@ static void on_tab_event(Ca_WebView *view, const Ca_WebViewEvent *event, void *d
     switch (event->type) {
     case CA_WEBVIEW_EVENT_URL_CHANGED:
         if (*event->url)
-            tab->start = strcmp(event->url, BROWSER_START_URL) == 0;
+            tab->start = !tab->scripted && strcmp(event->url, BROWSER_START_URL) == 0;
         tabs->list_dirty = true;
         break;
     case CA_WEBVIEW_EVENT_TITLE_CHANGED:
@@ -168,12 +229,27 @@ static void on_tab_event(Ca_WebView *view, const Ca_WebViewEvent *event, void *d
         break;
     }
     case CA_WEBVIEW_EVENT_NEW_WINDOW:
-        if (tab == tabs->active && tabs->allow_navigation(view, event->detail, NULL)) {
-            tabs->add_tab = true;
-            tabs->add_group = tab->group;
-            memcpy(tabs->pending_url, event->detail, strlen(event->detail) + 1);
-            ca_instance_wake();
+        open_window(tab, event);
+        return;
+    case CA_WEBVIEW_EVENT_CLOSE_REQUESTED:
+        tab->closing = true;
+        return;
+    case CA_WEBVIEW_EVENT_DIALOG_PENDING:
+        if (tab != tabs->active) {
+            tab->attention = true;
+            tabs->list_dirty = true;
         }
+        return;
+    case CA_WEBVIEW_EVENT_DOWNLOAD_STARTED:
+        /* A window opened only to start a download has no page to keep open. */
+        if (tab->scripted && (!*event->url || strcmp(event->url, BROWSER_START_URL) == 0))
+            tab->closing = true;
+        tabs->on_event(event, tabs->data);
+        return;
+    case CA_WEBVIEW_EVENT_DOWNLOAD_FINISHED:
+    case CA_WEBVIEW_EVENT_DOWNLOAD_FAILED:
+    case CA_WEBVIEW_EVENT_EXTERNAL_URL:
+        tabs->on_event(event, tabs->data);
         return;
     default:
         break;
@@ -183,7 +259,8 @@ static void on_tab_event(Ca_WebView *view, const Ca_WebViewEvent *event, void *d
 }
 
 /** Reuses keyed WebView wrappers and mounts the newly appended tab. */
-static void sync_pages(BrowserTabs *tabs, BrowserTab *added, const char *url)
+static void sync_pages(BrowserTabs *tabs, BrowserTab *added, const char *url,
+                       Ca_WebViewPopup *popup)
 {
     ca_reconcile_begin(tabs->pages);
     for (BrowserTab *tab = tabs->first; tab; tab = tab->next) {
@@ -193,7 +270,7 @@ static void sync_pages(BrowserTabs *tabs, BrowserTab *added, const char *url)
             .hidden = tab != tabs->active || tab->start,
         });
         tab->view = ca_webview(&(Ca_WebViewDesc){
-            .url = tab == added ? url : NULL, .style = "page", .id = "document",
+            .url = tab == added ? url : NULL, .popup = tab == added ? popup : NULL, .style = "page", .id = "document",
             .on_event = on_tab_event, .on_navigate = tabs->allow_navigation, .user_data = tab,
         });
         ca_div_end();
@@ -201,24 +278,29 @@ static void sync_pages(BrowserTabs *tabs, BrowserTab *added, const char *url)
     ca_div_end();
 }
 
-/** Creates a tab and selects it only when the native WebView starts. */
-static BrowserTab *add_tab(BrowserTabs *tabs, BrowserTabGroup *group, const char *url)
+/** Creates a tab for a request, consuming its page. Selects it when the request asks to. */
+static BrowserTab *add_tab(BrowserTabs *tabs, BrowserTabRequest *request)
 {
     BrowserTab *tab = calloc(1, sizeof(*tab));
     if (!tab) {
         tabs->on_error("Could not create a tab.", tabs->data);
         return NULL;
     }
+    const char *url = request->url ? request->url : BROWSER_START_URL;
     tab->tabs = tabs;
-    tab->group = group;
+    tab->group = request->group;
+    tab->opener = request->opener;
     tab->zoom = BROWSER_DEFAULT_ZOOM;
-    tab->start = !url || strcmp(url, BROWSER_START_URL) == 0;
+    tab->scripted = request->popup != NULL;
+    tab->start = !tab->scripted && strcmp(url, BROWSER_START_URL) == 0;
     snprintf(tab->key, sizeof(tab->key), "tab-%" PRIu64, ++tabs->next_key);
     BrowserTab **tail = &tabs->first;
     while (*tail)
         tail = &(*tail)->next;
     *tail = tab;
-    sync_pages(tabs, tab, url ? url : BROWSER_START_URL);
+    Ca_WebViewPopup *popup = request->popup;
+    request->popup = NULL;
+    sync_pages(tabs, tab, url, popup);
     if (!tab->view) {
         ca_div_destroy(tab->frame);
         *tail = NULL;
@@ -227,32 +309,47 @@ static BrowserTab *add_tab(BrowserTabs *tabs, BrowserTabGroup *group, const char
         tabs->on_error("Could not open the native WebView.", tabs->data);
         return NULL;
     }
-    if (group)
-        group->collapsed = false;
-    select_tab(tabs, tab);
+    if (tab->group)
+        tab->group->collapsed = false;
+    tabs->list_dirty = true;
+    tabs->on_page_added(tabs->data);
+    if (request->select || !tabs->active)
+        select_tab(tabs, tab);
     return tab;
 }
 
-/** Closes a tab and selects its neighbor, or creates a fresh Start Page for the last tab. */
+/**
+ * Closes a tab. A closed active tab gives way to its opener, then a neighbor, and the last
+ * tab is replaced with a fresh Start Page.
+ */
 static void close_tab(BrowserTabs *tabs, BrowserTab *tab)
 {
-    BrowserTab **link = &tabs->first;
-    BrowserTab *previous = NULL;
-    while (*link && *link != tab) {
-        previous = *link;
-        link = &(*link)->next;
-    }
-    if (!*link)
-        return;
-
     if (tabs->active == tab) {
-        BrowserTab *replacement = tab->next ? tab->next : previous;
-        if (replacement)
+        BrowserTab *replacement = tab->opener ? tab->opener : tab->next;
+        for (BrowserTab *other = tabs->first; !replacement && other; other = other->next) {
+            if (other->next == tab)
+                replacement = other;
+        }
+        if (replacement) {
             select_tab(tabs, replacement);
-        else if (!add_tab(tabs, NULL, NULL))
-            return;
+        } else {
+            BrowserTabRequest blank = {.select = true};
+            if (!add_tab(tabs, &blank))
+                return;
+        }
     }
+    BrowserTab **link = &tabs->first;
+    while (*link != tab)
+        link = &(*link)->next;
     *link = tab->next;
+    for (BrowserTab *other = tabs->first; other; other = other->next) {
+        if (other->opener == tab)
+            other->opener = NULL;
+    }
+    for (BrowserTabRequest *request = tabs->requests; request; request = request->next) {
+        if (request->opener == tab)
+            request->opener = NULL;
+    }
     ca_div_destroy(tab->frame);
     free(tab->error);
     free(tab);
@@ -271,8 +368,7 @@ static void on_add_to_group(Ca_Button *button, void *data)
 {
     (void)button;
     BrowserTabGroup *group = data;
-    browser_tabs_new(group->tabs);
-    group->tabs->add_group = group;
+    queue_tab(group->tabs, group, NULL, NULL, NULL, true);
 }
 
 /** Displays the chosen tab, restoring the page area if the rail fills the window. */
@@ -299,7 +395,7 @@ static void on_close_tab(Ca_Button *button, void *data)
 {
     (void)button;
     BrowserTab *tab = data;
-    tab->tabs->close_tab = tab;
+    tab->closing = true;
 }
 
 /** Adds or moves the active tab to the chosen group. */
@@ -348,8 +444,10 @@ static void remove_group(BrowserTabs *tabs, BrowserTabGroup *group)
         if (tab->group == group)
             tab->group = NULL;
     }
-    if (tabs->add_group == group)
-        tabs->add_group = NULL;
+    for (BrowserTabRequest *request = tabs->requests; request; request = request->next) {
+        if (request->group == group)
+            request->group = NULL;
+    }
     free(group);
     tabs->list_dirty = true;
 }
@@ -499,8 +597,9 @@ static void build_tab_row(BrowserTab *tab)
             if (strncmp(label, "www.", 4) == 0) label += 4;
         }
         char letter[] = {(char)toupper((unsigned char)*label), '\0'};
-        const char *icon = tab->start ? CA_ICON_NF_COD_COMPASS : isalnum((unsigned char)*label)
-            ? letter : CA_ICON_NF_COD_GLOBE;
+        const char *icon = tab->attention ? CA_ICON_NF_COD_BELL
+            : tab->start ? CA_ICON_NF_COD_COMPASS
+            : isalnum((unsigned char)*label) ? letter : CA_ICON_NF_COD_GLOBE;
         rail_button(icon, tab == tabs->active ? "tab-tile active" : "tab-tile",
                     title, on_select_tab, tab, false);
         ca_div_end();
@@ -508,7 +607,8 @@ static void build_tab_row(BrowserTab *tab)
     }
 
     char label[CA_BUTTON_TEXT_MAX];
-    const char *icon = tab->start ? CA_ICON_NF_COD_COMPASS : CA_ICON_NF_COD_GLOBE;
+    const char *icon = tab->attention ? CA_ICON_NF_COD_BELL
+        : tab->start ? CA_ICON_NF_COD_COMPASS : CA_ICON_NF_COD_GLOBE;
     size_t prefix = strlen(icon);
     memcpy(label, icon, prefix);
     memcpy(label + prefix, "  ", 2);
@@ -625,8 +725,10 @@ void browser_tabs_build_pages(BrowserTabs *tabs, const char *initial_url)
         .direction = CA_VERTICAL, .style = "tab-pages", .clip_content = true,
     });
     ca_div_end();
-    if (tabs->supported)
-        add_tab(tabs, NULL, initial_url);
+    if (tabs->supported) {
+        BrowserTabRequest initial = {.url = (char *)initial_url, .select = true};
+        add_tab(tabs, &initial);
+    }
     if (tabs->add) ca_set_disabled(tabs->add, !tabs->active);
     if (tabs->groups_button) ca_set_disabled(tabs->groups_button, !tabs->active);
     if (tabs->list_dirty)
@@ -642,17 +744,18 @@ void browser_tabs_tick(BrowserTabs *tabs)
          ca_input_key_pressed(tabs->group_name, CA_KEY_KP_ENTER))) {
         on_create_group(NULL, tabs);
     }
-    if (tabs->add_tab) {
-        char url[sizeof(tabs->pending_url)];
-        memcpy(url, tabs->pending_url, strlen(tabs->pending_url) + 1);
-        tabs->pending_url[0] = '\0';
-        tabs->add_tab = false;
-        add_tab(tabs, tabs->add_group, *url ? url : NULL);
+    while (tabs->requests) {
+        BrowserTabRequest *request = tabs->requests;
+        tabs->requests = request->next;
+        add_tab(tabs, request);
+        free_request(request);
     }
-    if (tabs->close_tab) {
-        BrowserTab *tab = tabs->close_tab;
-        tabs->close_tab = NULL;
-        close_tab(tabs, tab);
+    for (BrowserTab *tab = tabs->first, *next; tab; tab = next) {
+        next = tab->next;
+        if (tab->closing) {
+            tab->closing = false;
+            close_tab(tabs, tab);
+        }
     }
     if (tabs->remove_group) {
         BrowserTabGroup *group = tabs->remove_group;
@@ -661,6 +764,15 @@ void browser_tabs_tick(BrowserTabs *tabs)
     }
     if (tabs->list_dirty)
         build_list(tabs);
+}
+
+void browser_tabs_cancel_requests(BrowserTabs *tabs)
+{
+    while (tabs->requests) {
+        BrowserTabRequest *request = tabs->requests;
+        tabs->requests = request->next;
+        free_request(request);
+    }
 }
 
 void browser_tabs_destroy(BrowserTabs *tabs)

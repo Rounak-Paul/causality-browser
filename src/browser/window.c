@@ -3,6 +3,7 @@
 #include "tabs.h"
 #include "../appearance/theme.h"
 #include "../chrome/page_overlay.h"
+#include "../system/external_url.h"
 
 #include <ca_icons.h>
 #include <ca_webview.h>
@@ -119,6 +120,8 @@ static bool allow_navigation(Ca_WebView *page, const char *url, void *data)
         return false;
     if (strcmp(url, BROWSER_START_URL) == 0)
         return true;
+    if (strncmp(url, "blob:https://", 13) == 0 || strncmp(url, "blob:http://", 12) == 0)
+        return true;
 
     char resolved[CA_INPUT_TEXT_MAX];
     return browser_address_resolve(url, resolved, sizeof(resolved)) &&
@@ -198,10 +201,37 @@ static void update_page_commands(BrowserWindow *browser, const char *url)
     }
 }
 
+/** Shows a download's progress using the saved file's name. */
+static void show_download(BrowserWindow *browser, const char *action, const char *path)
+{
+    const char *name = strrchr(path, '/');
+    char message[512];
+    snprintf(message, sizeof(message), "%s %s", action, name ? name + 1 : path);
+    show_status(browser, message);
+}
+
 /** Projects native browser events into the chrome without rebuilding the page. */
 static void on_page_event(const Ca_WebViewEvent *event, void *data)
 {
     BrowserWindow *browser = data;
+    switch (event->type) {
+    case CA_WEBVIEW_EVENT_DOWNLOAD_STARTED:
+        show_download(browser, "Downloading", event->detail);
+        return;
+    case CA_WEBVIEW_EVENT_DOWNLOAD_FINISHED:
+        show_download(browser, "Saved to Downloads:", event->detail);
+        return;
+    case CA_WEBVIEW_EVENT_DOWNLOAD_FAILED:
+        show_status(browser, *event->detail ? event->detail : "The download failed.");
+        return;
+    case CA_WEBVIEW_EVENT_EXTERNAL_URL:
+        if (!browser_external_url_open(event->detail))
+            show_status(browser, "This link cannot be opened.");
+        return;
+    default:
+        break;
+    }
+
     if (browser->loading != event->loading) {
         browser->loading = event->loading;
         update_address_action(browser);
@@ -209,7 +239,7 @@ static void on_page_event(const Ca_WebViewEvent *event, void *data)
 
     switch (event->type) {
     case CA_WEBVIEW_EVENT_URL_CHANGED: {
-        bool at_start = strcmp(event->url, BROWSER_START_URL) == 0;
+        bool at_start = browser->tabs.active->start;
         if (*event->url)
             show_start(browser, at_start);
         if (browser->address && !ca_input_is_focused(browser->address)) {
@@ -469,11 +499,17 @@ static void on_zoom(Ca_Button *button, void *data)
         set_zoom(browser, browser->zoom - 1);
 }
 
+/** Moves a newly created native page into the window's page layer. */
+static void on_page_added(void *data)
+{
+    BrowserWindow *browser = data;
+    browser_page_overlay_sync_pages(browser->overlay);
+}
+
 /** Projects the selected tab's retained navigation state into the browser chrome. */
 static void on_tab_select(void *data)
 {
     BrowserWindow *browser = data;
-    browser_page_overlay_sync_pages(browser->overlay);
     BrowserTab *tab = browser->tabs.active;
     const char *url = ca_webview_url(tab->view);
     const char *title = ca_webview_title(tab->view);
@@ -675,6 +711,7 @@ static void build_window(BrowserWindow *browser, const char *initial_url)
         .window = browser->window,
         .supported = supported,
         .on_select = on_tab_select,
+        .on_page_added = on_page_added,
         .on_event = on_page_event,
         .on_error = on_tab_error,
         .allow_navigation = allow_navigation,
@@ -734,6 +771,7 @@ static void on_window_close(Ca_Window *window, void *data)
 {
     (void)window;
     BrowserWindow *browser = data;
+    browser_tabs_cancel_requests(&browser->tabs);
     browser_page_overlay_destroy(browser->overlay);
     browser->overlay = NULL;
 }

@@ -11,8 +11,9 @@ target_link_libraries(causality-browser PRIVATE causality)
 target_compile_definitions(causality-browser PRIVATE BROWSER_VERSION="${PROJECT_VERSION}")
 
 if(APPLE)
-    target_sources(causality-browser PRIVATE chrome/page_overlay_mac.m)
-    set_source_files_properties(chrome/page_overlay_mac.m PROPERTIES COMPILE_OPTIONS -fobjc-arc)
+    set(BROWSER_MAC_SOURCES chrome/page_overlay_mac.m system/external_url_mac.m)
+    target_sources(causality-browser PRIVATE ${BROWSER_MAC_SOURCES})
+    set_source_files_properties(${BROWSER_MAC_SOURCES} PROPERTIES COMPILE_OPTIONS -fobjc-arc)
     target_include_directories(causality-browser SYSTEM PRIVATE "${Vulkan_INCLUDE_DIR}")
     target_link_libraries(causality-browser PRIVATE glfw
         "-framework AppKit"
@@ -36,7 +37,7 @@ elseif(WIN32)
 endif()
 
 if(NOT APPLE)
-    target_sources(causality-browser PRIVATE chrome/page_overlay_stub.c)
+    target_sources(causality-browser PRIVATE chrome/page_overlay_stub.c system/external_url_stub.c)
 endif()
 
 # A generator expression suppresses the configuration suffix of multi-config generators.

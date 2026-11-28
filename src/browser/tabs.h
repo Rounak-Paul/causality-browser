@@ -5,6 +5,7 @@
 
 typedef struct BrowserTabs BrowserTabs;
 typedef struct BrowserTabGroup BrowserTabGroup;
+typedef struct BrowserTabRequest BrowserTabRequest;
 
 #define BROWSER_START_URL "about:blank"
 enum { BROWSER_DEFAULT_ZOOM = 4 };
@@ -14,6 +15,7 @@ typedef struct BrowserTab {
     struct BrowserTab *next;
     BrowserTabs *tabs;
     BrowserTabGroup *group;
+    struct BrowserTab *opener;
     Ca_Div *frame;
     Ca_Div *rail_row;
     Ca_WebView *view;
@@ -23,6 +25,9 @@ typedef struct BrowserTab {
     bool start;
     bool loading;
     bool pointer_select;
+    bool scripted;
+    bool closing;
+    bool attention;
 } BrowserTab;
 
 /** Owns a window's tab collection and the retained rail and page containers. */
@@ -40,19 +45,17 @@ struct BrowserTabs {
     Ca_Button *add;
     BrowserTab *first;
     BrowserTab *active;
-    BrowserTab *close_tab;
+    BrowserTabRequest *requests;
     BrowserTabGroup *groups;
-    BrowserTabGroup *add_group;
     BrowserTabGroup *remove_group;
     uint64_t next_key;
     bool expanded;
     bool full_width;
     bool picking_group;
     bool list_dirty;
-    bool add_tab;
     bool supported;
-    char pending_url[CA_INPUT_TEXT_MAX];
     void (*on_select)(void *data);
+    void (*on_page_added)(void *data);
     void (*on_event)(const Ca_WebViewEvent *event, void *data);
     void (*on_error)(const char *message, void *data);
     Ca_WebViewNavigateFn allow_navigation;
@@ -79,6 +82,9 @@ void browser_tabs_new(BrowserTabs *tabs);
 
 /** Queues removal of the active tab. */
 void browser_tabs_close_active(BrowserTabs *tabs);
+
+/** Drops queued tabs, closing their unshown pages. Call while the window still exists. */
+void browser_tabs_cancel_requests(BrowserTabs *tabs);
 
 /** Frees model state after the owning Causality instance has been destroyed. */
 void browser_tabs_destroy(BrowserTabs *tabs);
