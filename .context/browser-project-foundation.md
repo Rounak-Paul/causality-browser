@@ -1,7 +1,7 @@
 # Browser project foundation
 
 - The root CMake project builds the pinned `vendors/causality` and
-  emits one browser executable in `bin/`. Build trees live in `build/`.
+  emits the browser in `bin/` (an app bundle on macOS). Build trees live in `build/`.
 - `src/main.c` handles launch arguments. `src/browser/window.c` owns the
   single-window chrome and Causality WebView, and `address.c` resolves
   address-bar input to HTTP(S).

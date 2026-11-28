@@ -1,5 +1,7 @@
 #pragma once
 
+#include "session.h"
+
 #include <ca_webview.h>
 #include <causality_config.h>
 
@@ -21,6 +23,8 @@ typedef struct BrowserTab {
     Ca_WebView *view;
     char key[32];
     char *error;
+    char *url;
+    char *title;
     size_t zoom;
     bool start;
     bool loading;
@@ -28,6 +32,7 @@ typedef struct BrowserTab {
     bool scripted;
     bool closing;
     bool attention;
+    bool unloaded;
 } BrowserTab;
 
 /** Owns a window's tab collection and the retained rail and page containers. */
@@ -53,7 +58,9 @@ struct BrowserTabs {
     bool full_width;
     bool picking_group;
     bool list_dirty;
+    bool changed;
     bool supported;
+    const char *application_name;
     void (*on_select)(void *data);
     void (*on_page_added)(void *data);
     void (*on_event)(const Ca_WebViewEvent *event, void *data);
@@ -65,8 +72,22 @@ struct BrowserTabs {
 /** Builds the rail into the active Causality container. */
 void browser_tabs_build_rail(BrowserTabs *tabs);
 
-/** Builds the page host and creates the initial tab when WebView is supported. */
-void browser_tabs_build_pages(BrowserTabs *tabs, const char *initial_url);
+/**
+ * Builds the page host and, when WebView is supported, restores the saved tabs and groups.
+ * Restored pages load when first selected. initial_url opens in its own selected tab and may
+ * be NULL; a Start Page is created when there is nothing else to show.
+ */
+void browser_tabs_build_pages(BrowserTabs *tabs, const BrowserSession *session,
+                              const char *initial_url);
+
+/** Returns the tab's last known address, or "" before it has one. */
+const char *browser_tab_url(const BrowserTab *tab);
+
+/** Reloads the tab's page, retrying its address when nothing has loaded. */
+void browser_tab_reload(BrowserTab *tab);
+
+/** Records the rail, groups, and restorable tabs into an empty session. */
+bool browser_tabs_snapshot(const BrowserTabs *tabs, BrowserSession *session);
 
 /** Applies queued operations and updates the active build context. */
 void browser_tabs_tick(BrowserTabs *tabs);

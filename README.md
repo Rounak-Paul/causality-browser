@@ -24,7 +24,26 @@ Drag one tab onto another to group them, or drop a tab onto an existing
 folder. In the expanded rail, the folder button next to **Tabs** can create
 a named group or move the active tab. A group's **+** opens a tab inside it,
 and **×** removes the group while keeping its tabs. An individual tab's **×**
-closes that tab. Tabs and groups are kept for the current session.
+closes that tab.
+
+## Between launches
+
+The browser restores its tabs, groups, selected tab, per-tab zoom, tab rail,
+and window size and position. Restored pages load when first selected. Back
+and forward history is not restored.
+
+On macOS, website sign-ins and storage are kept, including cookies a site
+marks for the current session only, so sign out of a site to end its session;
+quitting does not. This data lives in your user Library, readable by your
+account.
+
+## Calls (macOS)
+
+The first time a site asks for the camera or microphone, the browser asks you,
+then macOS may ask about the app. Approvals are remembered; **Reset site
+permissions** in the **…** menu clears them. Open the app through Finder or
+`open`: if you run the executable from a terminal, macOS attributes the request
+to the terminal and can end the browser. Web notifications are not supported.
 
 ## Appearance
 
@@ -43,10 +62,18 @@ cmake -S . -B build
 cmake --build build --config Release --parallel
 ```
 
-The Release executable goes to `bin/causality-browser` on macOS and Linux, or
-`bin/causality-browser.exe` on Windows. Intermediate artifacts go to the
-configured build directory. The executable accepts an optional initial HTTP
-or HTTPS address as its only launch argument.
+The Release build goes to `bin/causality-browser.app` on macOS,
+`bin/causality-browser` on Linux, or `bin/causality-browser.exe` on Windows.
+Intermediate artifacts go to the configured build directory. The browser
+accepts an optional initial HTTP or HTTPS address as its only launch argument:
+
+```sh
+open bin/causality-browser.app --args https://example.com
+```
+
+The macOS bundle is signed ad hoc, so macOS may ask for camera and microphone
+access again after a rebuild. Pass `-DBROWSER_CODESIGN_IDENTITY="..."` to sign
+with your own identity.
 
 - **macOS** uses Xcode's command-line toolchain and the Vulkan SDK. Set
   `VULKAN_SDK` to the SDK's macOS directory if CMake cannot find it. MoltenVK
@@ -71,5 +98,5 @@ CMake reports the selected Causality WebView backend at configure time.
 If the Windows or Linux SDK is missing at build time, the executable can
 open the browser shell and display a WebView availability message.
 
-Copy the executable for the destination's OS and architecture. The app uses
+Copy the app or executable for the destination's OS and architecture. The app uses
 the target system's libraries, GPU driver, and WebView runtime.

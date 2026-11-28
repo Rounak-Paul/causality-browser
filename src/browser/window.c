@@ -1,9 +1,12 @@
 #include "window.h"
 #include "address.h"
+#include "session.h"
 #include "tabs.h"
 #include "../appearance/theme.h"
 #include "../chrome/page_overlay.h"
+#include "../system/data_path.h"
 #include "../system/external_url.h"
+#include "../system/web_platform.h"
 
 #include <ca_icons.h>
 #include <ca_webview.h>
@@ -17,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define BROWSER_NAME "Causality Browser"
 #define SEARCH_PLACEHOLDER "Search or enter a website"
@@ -30,6 +34,13 @@ static const char webview_unavailable[] =
 #else
 static const char webview_unavailable[] = "The native WebView is unavailable.";
 #endif
+
+#define SESSION_COOKIE_FILE "session-cookies"
+
+/* Changes are written together after this pause, so busy pages cost one write per interval. */
+static const double session_save_delay = 2.0;
+
+enum { WINDOW_MIN_WIDTH = 480, WINDOW_MIN_HEIGHT = 360 };
 
 static const int zoom_levels[] = {50, 67, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300};
 
@@ -57,7 +68,13 @@ typedef struct BrowserWindow {
     Ca_Button *zoom_value;
     Ca_Button *zoom_in;
     Ca_Button *theme_choices[BROWSER_THEME_COUNT];
+    Ca_Button *reset_permissions;
     Ca_Label *status;
+    BrowserSession restored;
+    char application_name[128];
+    char cookie_path[4096];
+    double save_deadline;
+    int rect[4];
     BrowserTheme theme;
     BrowserTheme requested_theme;
     size_t zoom;
@@ -188,6 +205,8 @@ static void set_menu_open(BrowserWindow *browser, bool open)
     ca_set_style(browser->menu_toggle, open ? "icon-button menu-toggle selected" : "icon-button menu-toggle");
     if (!open && browser->copy_address)
         ca_set_text(browser->copy_address, CA_ICON_NF_COD_LINK "   Copy page address");
+    if (!open && browser->reset_permissions)
+        ca_set_text(browser->reset_permissions, CA_ICON_NF_COD_SHIELD "   Reset site permissions");
     update_menu_layout(browser);
 }
 
@@ -333,6 +352,54 @@ static void update_chrome(BrowserWindow *browser)
                                 dock.width > 0.0f && dock.height > 0.0f ? &dock : NULL);
 }
 
+/** Returns the wall clock in seconds. */
+static double now_seconds(void)
+{
+    struct timespec now;
+    return timespec_get(&now, TIME_UTC) ? (double)now.tv_sec + (double)now.tv_nsec * 1e-9 : 0.0;
+}
+
+/** Writes the window and tab state, and asks the engine's session cookies to follow. */
+static void save_session(BrowserWindow *browser, bool wait_for_cookies)
+{
+    if (!browser->tabs.active)
+        return;
+    BrowserSession session = {
+        .x = browser->rect[0], .y = browser->rect[1],
+        .width = browser->rect[2], .height = browser->rect[3],
+        .has_window = browser->rect[2] > 0 && browser->rect[3] > 0,
+    };
+    if (!browser_tabs_snapshot(&browser->tabs, &session) || !browser_session_save(&session))
+        fputs("Could not save the browsing session.\n", stderr);
+    browser_session_free(&session);
+    if (*browser->cookie_path)
+        browser_session_cookies_save(browser->cookie_path, wait_for_cookies);
+}
+
+/** Saves the session shortly after the window or its tabs change. */
+static void schedule_session_save(BrowserWindow *browser)
+{
+    int rect[4];
+    ca_window_get_rect(browser->window, &rect[0], &rect[1], &rect[2], &rect[3]);
+    bool moved = memcmp(rect, browser->rect, sizeof(rect)) != 0;
+    memcpy(browser->rect, rect, sizeof(rect));
+    double now = now_seconds();
+    if ((moved || browser->tabs.changed) && browser->save_deadline == 0.0) {
+        browser->save_deadline = now + session_save_delay;
+        ca_instance_request_frame_after(ca_window_instance(browser->window), session_save_delay);
+    }
+    browser->tabs.changed = false;
+    if (browser->save_deadline == 0.0)
+        return;
+    double remaining = browser->save_deadline - now;
+    if (remaining <= 0.0 || remaining > session_save_delay) {
+        browser->save_deadline = 0.0;
+        save_session(browser, false);
+    } else {
+        ca_instance_request_frame_after(ca_window_instance(browser->window), remaining);
+    }
+}
+
 /** Applies pending changes and submits the focused search field on Enter. */
 static void on_frame(void *data)
 {
@@ -354,6 +421,7 @@ static void on_frame(void *data)
         submit_address(browser, ca_input_text(input));
     }
     update_chrome(browser);
+    schedule_session_save(browser);
 }
 
 /** Handles browser shortcuts received by the Causality window. */
@@ -383,7 +451,7 @@ static void on_key(const Ca_Event *event, void *data)
         set_menu_open(browser, false);
         focus_address(browser);
     } else if (event->key.key == CA_KEY_R && current_page(browser) && !browser->showing_start) {
-        ca_webview_reload(current_page(browser));
+        browser_tab_reload(browser->tabs.active);
     }
 }
 
@@ -428,7 +496,7 @@ static void on_address_action(Ca_Button *button, void *data)
         browser->tabs.active->loading = false;
         update_address_action(browser);
     } else {
-        ca_webview_reload(current_page(browser));
+        browser_tab_reload(browser->tabs.active);
     }
 }
 
@@ -469,15 +537,25 @@ static void on_copy_address(Ca_Button *button, void *data)
     }
 }
 
+/** Forgets approved camera and microphone access and confirms the action in the menu. */
+static void on_reset_permissions(Ca_Button *button, void *data)
+{
+    (void)data;
+    ca_webview_forget_permissions();
+    ca_set_text(button, CA_ICON_NF_COD_CHECK "   Permissions reset");
+}
+
 /** Applies a page zoom level and updates its menu controls. */
 static void set_zoom(BrowserWindow *browser, size_t level)
 {
     const size_t count = sizeof(zoom_levels) / sizeof(zoom_levels[0]);
     if (level >= count)
-        return;
+        level = BROWSER_DEFAULT_ZOOM;
     browser->zoom = level;
-    if (browser->tabs.active)
+    if (browser->tabs.active && browser->tabs.active->zoom != level) {
         browser->tabs.active->zoom = level;
+        browser->tabs.changed = true;
+    }
     ca_webview_set_zoom(current_page(browser), zoom_levels[level] / 100.0);
 
     char label[16];
@@ -511,8 +589,9 @@ static void on_tab_select(void *data)
 {
     BrowserWindow *browser = data;
     BrowserTab *tab = browser->tabs.active;
-    const char *url = ca_webview_url(tab->view);
-    const char *title = ca_webview_title(tab->view);
+    const char *url = browser_tab_url(tab);
+    const char *title = *ca_webview_title(tab->view) || !tab->title
+        ? ca_webview_title(tab->view) : tab->title;
 
     set_menu_open(browser, false);
     ca_window_clear_focus(browser->window);
@@ -549,7 +628,7 @@ static bool on_overlay_action(BrowserPageOverlayAction action, void *data)
         break;
     case BROWSER_OVERLAY_RELOAD:
         if (current_page(browser) && !browser->showing_start)
-            ca_webview_reload(current_page(browser));
+            browser_tab_reload(browser->tabs.active);
         break;
     case BROWSER_OVERLAY_ESCAPE:
         if (browser->menu_open) {
@@ -678,6 +757,11 @@ static void build_menu(BrowserWindow *browser, bool supported)
         build_button(browser, CA_ICON_NF_COD_HOME "   Start Page", "menu-item", NULL, on_home, false);
         browser->copy_address = build_button(browser, CA_ICON_NF_COD_LINK "   Copy page address",
                                               "menu-item", NULL, on_copy_address, true);
+#ifdef __APPLE__
+        browser->reset_permissions = build_button(browser,
+            CA_ICON_NF_COD_SHIELD "   Reset site permissions", "menu-item",
+            "Ask again before a site uses the camera or microphone", on_reset_permissions, false);
+#endif
         ca_div_end();
 
         ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "menu-group"});
@@ -716,6 +800,9 @@ static void build_window(BrowserWindow *browser, const char *initial_url)
         .on_error = on_tab_error,
         .allow_navigation = allow_navigation,
         .data = browser,
+        .application_name = browser_web_application_name(BROWSER_VERSION,
+            browser->application_name, sizeof(browser->application_name))
+            ? browser->application_name : NULL,
     };
     browser->showing_start = !initial_url;
     browser->page_overlap = browser_page_overlay_floats_dock(browser->overlay);
@@ -738,7 +825,7 @@ static void build_window(BrowserWindow *browser, const char *initial_url)
     if (supported && browser->address)
         build_start_page(browser);
     browser->tabs.supported = supported && browser->address != NULL;
-    browser_tabs_build_pages(&browser->tabs, initial_url);
+    browser_tabs_build_pages(&browser->tabs, &browser->restored, initial_url);
 
     if (!current_page(browser)) {
         if (browser->address) ca_set_disabled(browser->address, true);
@@ -760,8 +847,10 @@ static void build_window(BrowserWindow *browser, const char *initial_url)
     ca_div_end();
     ca_ui_end();
 
-    if (current_page(browser))
-        update_page_commands(browser, ca_webview_url(current_page(browser)));
+    if (current_page(browser)) {
+        update_page_commands(browser, browser_tab_url(browser->tabs.active));
+        set_zoom(browser, browser->tabs.active->zoom);
+    }
     update_address_action(browser);
     ca_window_set_on_frame(browser->window, on_frame, browser);
 }
@@ -771,6 +860,9 @@ static void on_window_close(Ca_Window *window, void *data)
 {
     (void)window;
     BrowserWindow *browser = data;
+    ca_window_get_rect(browser->window, &browser->rect[0], &browser->rect[1],
+                       &browser->rect[2], &browser->rect[3]);
+    save_session(browser, false);
     browser_tabs_cancel_requests(&browser->tabs);
     browser_page_overlay_destroy(browser->overlay);
     browser->overlay = NULL;
@@ -811,10 +903,19 @@ int browser_run(const char *initial_address)
         .requested_theme = theme,
         .zoom = BROWSER_DEFAULT_ZOOM,
     };
+    if (!browser_session_load(&browser.restored))
+        browser_session_free(&browser.restored);
+    if (browser_data_path(SESSION_COOKIE_FILE, browser.cookie_path, sizeof(browser.cookie_path)))
+        browser_session_cookies_restore(browser.cookie_path);
+    else
+        browser.cookie_path[0] = '\0';
+    const BrowserSession *saved = &browser.restored;
+    bool sized = saved->has_window && saved->width >= WINDOW_MIN_WIDTH &&
+                 saved->height >= WINDOW_MIN_HEIGHT;
     browser.window = browser_page_overlay_create_window(instance, &(Ca_WindowDesc){
         .title = BROWSER_NAME,
-        .width = 1200,
-        .height = 800,
+        .width = sized ? saved->width : 1200,
+        .height = sized ? saved->height : 800,
         .native_frame = false,
         .on_close = on_window_close,
         .on_close_data = &browser,
@@ -826,15 +927,20 @@ int browser_run(const char *initial_address)
             browser.overlay = NULL;
         }
         ca_window_set_canvas_color(browser.window, canvas);
+        if (sized && browser_screen_shows(saved->x, saved->y, saved->width))
+            ca_window_set_position(browser.window, saved->x, saved->y);
         build_window(&browser, initial_address ? initial_url : NULL);
         ca_event_set_handler(instance, CA_EVENT_KEY, on_key, &browser);
         while (ca_instance_tick(instance)) {}
+        if (*browser.cookie_path)
+            browser_session_cookies_save(browser.cookie_path, true);
         result = EXIT_SUCCESS;
     } else {
         fputs("Could not create the browser window.\n", stderr);
     }
     ca_instance_destroy(instance);
     browser_tabs_destroy(&browser.tabs);
+    browser_session_free(&browser.restored);
     ca_css_destroy(browser.stylesheet);
     return result;
 }

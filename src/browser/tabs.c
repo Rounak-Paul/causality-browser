@@ -8,15 +8,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { GROUP_NAME_MAX = 64 };
-
 /** Stores a named rail section and its expansion state. */
 struct BrowserTabGroup {
     BrowserTabGroup *next;
     BrowserTabs *tabs;
     Ca_Div *rail_header;
     char key[32];
-    char name[GROUP_NAME_MAX + 1];
+    char name[BROWSER_GROUP_NAME_MAX + 1];
     bool collapsed;
 };
 
@@ -27,7 +25,10 @@ struct BrowserTabRequest {
     BrowserTab *opener;
     Ca_WebViewPopup *popup;
     char *url;
+    const char *title;
+    size_t zoom;
     bool select;
+    bool deferred;
 };
 
 /** Frees a request, closing its page if no tab claimed it. */
@@ -62,11 +63,51 @@ static void queue_tab(BrowserTabs *tabs, BrowserTabGroup *group, BrowserTab *ope
     request->opener = opener;
     request->popup = popup;
     request->select = select;
+    request->zoom = BROWSER_DEFAULT_ZOOM;
     BrowserTabRequest **tail = &tabs->requests;
     while (*tail)
         tail = &(*tail)->next;
     *tail = request;
     ca_instance_wake();
+}
+
+/** Replaces *target with a copy of text, keeping the old value when out of memory. */
+static bool replace_text(char **target, const char *text)
+{
+    if (*target && strcmp(*target, text) == 0)
+        return false;
+    size_t length = strlen(text) + 1;
+    char *copy = malloc(length);
+    if (!copy)
+        return false;
+    memcpy(copy, text, length);
+    free(*target);
+    *target = copy;
+    return true;
+}
+
+/** Releases a tab's retained strings and storage. */
+static void free_tab(BrowserTab *tab)
+{
+    free(tab->error);
+    free(tab->url);
+    free(tab->title);
+    free(tab);
+}
+
+/** Loads the address of a restored tab the first time it is shown. */
+static void load_deferred(BrowserTab *tab)
+{
+    if (!tab->unloaded)
+        return;
+    tab->unloaded = false;
+    if (!ca_webview_load_url(tab->view, browser_tab_url(tab)))
+        replace_text(&tab->error, "The saved page could not be opened.");
+}
+
+const char *browser_tab_url(const BrowserTab *tab)
+{
+    return tab->url ? tab->url : "";
 }
 
 /** Builds a rail button with an optional tooltip. */
@@ -149,6 +190,7 @@ static void select_tab(BrowserTabs *tabs, BrowserTab *tab)
     }
     tabs->active = tab;
     tab->attention = false;
+    load_deferred(tab);
     browser_tabs_show_start(tabs, tab->start);
     if (tabs->picking_group)
         show_group_picker(tabs, false);
@@ -202,6 +244,16 @@ static void on_tab_event(Ca_WebView *view, const Ca_WebViewEvent *event, void *d
     BrowserTab *tab = data;
     BrowserTabs *tabs = tab->tabs;
     tab->loading = event->loading;
+    if (*event->url && replace_text(&tab->url, event->url)) {
+        /* A title belongs to one address; the new document reports its own. */
+        if (!*event->title) {
+            free(tab->title);
+            tab->title = NULL;
+        }
+        tabs->list_dirty = true;
+    }
+    if (*event->title)
+        replace_text(&tab->title, event->title);
     switch (event->type) {
     case CA_WEBVIEW_EVENT_URL_CHANGED:
         if (*event->url)
@@ -217,17 +269,11 @@ static void on_tab_event(Ca_WebView *view, const Ca_WebViewEvent *event, void *d
         tab->error = NULL;
         break;
     case CA_WEBVIEW_EVENT_LOAD_FAILED:
-    case CA_WEBVIEW_EVENT_PROCESS_TERMINATED: {
-        const char *message = event->type == CA_WEBVIEW_EVENT_PROCESS_TERMINATED
+    case CA_WEBVIEW_EVENT_PROCESS_TERMINATED:
+        replace_text(&tab->error, event->type == CA_WEBVIEW_EVENT_PROCESS_TERMINATED
             ? "The page process exited. Reload to try again."
-            : *event->detail ? event->detail : "The page could not load.";
-        size_t length = strlen(message) + 1;
-        free(tab->error);
-        tab->error = malloc(length);
-        if (tab->error)
-            memcpy(tab->error, message, length);
+            : *event->detail ? event->detail : "The page could not load.");
         break;
-    }
     case CA_WEBVIEW_EVENT_NEW_WINDOW:
         open_window(tab, event);
         return;
@@ -272,6 +318,7 @@ static void sync_pages(BrowserTabs *tabs, BrowserTab *added, const char *url,
         tab->view = ca_webview(&(Ca_WebViewDesc){
             .url = tab == added ? url : NULL, .popup = tab == added ? popup : NULL, .style = "page", .id = "document",
             .on_event = on_tab_event, .on_navigate = tabs->allow_navigation, .user_data = tab,
+            .application_name = tabs->application_name,
         });
         ca_div_end();
     }
@@ -290,7 +337,12 @@ static BrowserTab *add_tab(BrowserTabs *tabs, BrowserTabRequest *request)
     tab->tabs = tabs;
     tab->group = request->group;
     tab->opener = request->opener;
-    tab->zoom = BROWSER_DEFAULT_ZOOM;
+    tab->zoom = request->zoom;
+    tab->unloaded = request->deferred;
+    if (request->url)
+        replace_text(&tab->url, request->url);
+    if (request->title && *request->title)
+        replace_text(&tab->title, request->title);
     tab->scripted = request->popup != NULL;
     tab->start = !tab->scripted && strcmp(url, BROWSER_START_URL) == 0;
     snprintf(tab->key, sizeof(tab->key), "tab-%" PRIu64, ++tabs->next_key);
@@ -300,20 +352,21 @@ static BrowserTab *add_tab(BrowserTabs *tabs, BrowserTabRequest *request)
     *tail = tab;
     Ca_WebViewPopup *popup = request->popup;
     request->popup = NULL;
-    sync_pages(tabs, tab, url, popup);
+    sync_pages(tabs, tab, request->deferred ? NULL : url, popup);
     if (!tab->view) {
         ca_div_destroy(tab->frame);
         *tail = NULL;
-        free(tab->error);
-        free(tab);
+        free_tab(tab);
         tabs->on_error("Could not open the native WebView.", tabs->data);
         return NULL;
     }
-    if (tab->group)
+    if (tab->scripted && *ca_webview_url(tab->view))
+        replace_text(&tab->url, ca_webview_url(tab->view));
+    if (tab->group && request->select)
         tab->group->collapsed = false;
     tabs->list_dirty = true;
     tabs->on_page_added(tabs->data);
-    if (request->select || !tabs->active)
+    if (request->select)
         select_tab(tabs, tab);
     return tab;
 }
@@ -333,7 +386,7 @@ static void close_tab(BrowserTabs *tabs, BrowserTab *tab)
         if (replacement) {
             select_tab(tabs, replacement);
         } else {
-            BrowserTabRequest blank = {.select = true};
+            BrowserTabRequest blank = {.zoom = BROWSER_DEFAULT_ZOOM, .select = true};
             if (!add_tab(tabs, &blank))
                 return;
         }
@@ -351,8 +404,7 @@ static void close_tab(BrowserTabs *tabs, BrowserTab *tab)
             request->opener = NULL;
     }
     ca_div_destroy(tab->frame);
-    free(tab->error);
-    free(tab);
+    free_tab(tab);
     tabs->list_dirty = true;
 }
 
@@ -491,7 +543,7 @@ static void on_create_group(Ca_Button *button, void *data)
     size_t length = strlen(name);
     while (length && isspace((unsigned char)name[length - 1]))
         --length;
-    if (!length || length > GROUP_NAME_MAX) {
+    if (!length || length > BROWSER_GROUP_NAME_MAX) {
         ca_input_focus(tabs->group_name);
         return;
     }
@@ -517,7 +569,9 @@ static void copy_label(char *label, size_t capacity, const char *text)
 static const char *tab_label(const BrowserTab *tab)
 {
     const char *title = ca_webview_title(tab->view);
-    const char *url = ca_webview_url(tab->view);
+    if (!*title && tab->title && (tab->unloaded || tab->loading || tab->error))
+        title = tab->title;
+    const char *url = browser_tab_url(tab);
     return *title ? title : tab->start ? "Start Page" : *url ? url : "New Tab";
 }
 
@@ -559,7 +613,7 @@ static void on_tab_drop(const Ca_DragEvent *event, void *data)
                 continue;
             group = target->group;
             if (!group) {
-                char name[GROUP_NAME_MAX + 1];
+                char name[BROWSER_GROUP_NAME_MAX + 1];
                 copy_label(name, sizeof(name), target->start ? "Tab group" : tab_label(target));
                 group = create_group(tabs, name, strlen(name));
                 if (group)
@@ -592,7 +646,7 @@ static void build_tab_row(BrowserTab *tab)
     if (!tabs->expanded) {
         const char *label = title;
         const char *scheme = strstr(label, "://");
-        if (scheme && !*ca_webview_title(tab->view)) {
+        if (scheme && title == browser_tab_url(tab)) {
             label = scheme + 3;
             if (strncmp(label, "www.", 4) == 0) label += 4;
         }
@@ -684,6 +738,7 @@ static void build_list(BrowserTabs *tabs)
     }
     ca_div_end();
     tabs->list_dirty = false;
+    tabs->changed = true;
 }
 
 void browser_tabs_build_rail(BrowserTabs *tabs)
@@ -703,7 +758,8 @@ void browser_tabs_build_rail(BrowserTabs *tabs)
         .direction = CA_HORIZONTAL, .style = "tab-group-editor", .hidden = true,
     });
     tabs->group_name = ca_input(&(Ca_InputDesc){
-        .placeholder = "New group name", .style = "group-name", .max_length = GROUP_NAME_MAX,
+        .placeholder = "New group name", .style = "group-name",
+        .max_length = BROWSER_GROUP_NAME_MAX,
     });
     rail_button("Create", "rail-button group-create", "Create group with active tab", on_create_group, tabs, false);
     ca_div_end();
@@ -719,20 +775,95 @@ void browser_tabs_build_rail(BrowserTabs *tabs)
     ca_div_end();
 }
 
-void browser_tabs_build_pages(BrowserTabs *tabs, const char *initial_url)
+/** Recreates saved groups and tabs, leaving each page unloaded until it is selected. */
+static void restore_session(BrowserTabs *tabs, const BrowserSession *session, bool select)
+{
+    BrowserTabGroup **groups = session->group_count
+        ? calloc(session->group_count, sizeof(*groups)) : NULL;
+    for (size_t i = 0; groups && i < session->group_count; ++i) {
+        groups[i] = create_group(tabs, session->groups[i].name, strlen(session->groups[i].name));
+        if (groups[i])
+            groups[i]->collapsed = session->groups[i].collapsed;
+    }
+    BrowserTab *active = NULL;
+    for (size_t i = 0; i < session->tab_count; ++i) {
+        const BrowserSessionTab *saved = &session->tabs[i];
+        bool start = strcmp(saved->url, BROWSER_START_URL) == 0;
+        if (!start && !tabs->allow_navigation(NULL, saved->url, tabs->data))
+            continue;
+        BrowserTabRequest request = {
+            .group = groups && saved->group >= 0 ? groups[saved->group] : NULL,
+            .url = saved->url,
+            .title = saved->title,
+            .zoom = saved->zoom,
+            .deferred = !start,
+        };
+        BrowserTab *tab = add_tab(tabs, &request);
+        if (tab && (!active || i <= session->active))
+            active = tab;
+    }
+    free(groups);
+    if (select && active)
+        select_tab(tabs, active);
+}
+
+void browser_tabs_build_pages(BrowserTabs *tabs, const BrowserSession *session,
+                              const char *initial_url)
 {
     tabs->pages = ca_div_begin(&(Ca_DivDesc){
         .direction = CA_VERTICAL, .style = "tab-pages", .clip_content = true,
     });
     ca_div_end();
     if (tabs->supported) {
-        BrowserTabRequest initial = {.url = (char *)initial_url, .select = true};
-        add_tab(tabs, &initial);
+        restore_session(tabs, session, !initial_url);
+        if (initial_url || !tabs->active) {
+            BrowserTabRequest initial = {
+                .url = (char *)initial_url, .zoom = BROWSER_DEFAULT_ZOOM, .select = true,
+            };
+            add_tab(tabs, &initial);
+        }
     }
+    tabs->expanded = session->expanded;
+    sync_layout(tabs, true);
     if (tabs->add) ca_set_disabled(tabs->add, !tabs->active);
     if (tabs->groups_button) ca_set_disabled(tabs->groups_button, !tabs->active);
     if (tabs->list_dirty)
         build_list(tabs);
+}
+
+void browser_tab_reload(BrowserTab *tab)
+{
+    if (!*ca_webview_url(tab->view) && tab->url)
+        ca_webview_load_url(tab->view, tab->url);
+    else
+        ca_webview_reload(tab->view);
+}
+
+bool browser_tabs_snapshot(const BrowserTabs *tabs, BrowserSession *session)
+{
+    session->expanded = tabs->expanded;
+    for (const BrowserTabGroup *group = tabs->groups; group; group = group->next) {
+        if (!browser_session_add_group(session, group->name, group->collapsed))
+            return false;
+    }
+    for (const BrowserTab *tab = tabs->first; tab; tab = tab->next) {
+        const char *url = tab->start ? BROWSER_START_URL : browser_tab_url(tab);
+        bool restorable = tab->start ||
+            (strcmp(url, BROWSER_START_URL) != 0 &&
+             tabs->allow_navigation(NULL, url, tabs->data) && strncmp(url, "blob:", 5) != 0);
+        if (!restorable)
+            continue;
+        int index = -1, position = 0;
+        for (const BrowserTabGroup *group = tabs->groups; group; group = group->next, ++position) {
+            if (tab->group == group)
+                index = position;
+        }
+        if (tab == tabs->active)
+            session->active = session->tab_count;
+        if (!browser_session_add_tab(session, url, tab->title, index, (unsigned)tab->zoom))
+            return false;
+    }
+    return true;
 }
 
 void browser_tabs_tick(BrowserTabs *tabs)
@@ -780,8 +911,7 @@ void browser_tabs_destroy(BrowserTabs *tabs)
     while (tabs->first) {
         BrowserTab *tab = tabs->first;
         tabs->first = tab->next;
-        free(tab->error);
-        free(tab);
+        free_tab(tab);
     }
     while (tabs->groups) {
         BrowserTabGroup *group = tabs->groups;

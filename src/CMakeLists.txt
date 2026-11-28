@@ -3,15 +3,18 @@ add_executable(causality-browser
     appearance/theme.c
     appearance/theme_preferences.c
     browser/address.c
+    browser/session.c
     browser/tabs.c
     browser/window.c
+    system/data_path.c
 )
 
 target_link_libraries(causality-browser PRIVATE causality)
 target_compile_definitions(causality-browser PRIVATE BROWSER_VERSION="${PROJECT_VERSION}")
 
 if(APPLE)
-    set(BROWSER_MAC_SOURCES chrome/page_overlay_mac.m system/external_url_mac.m)
+    set(BROWSER_MAC_SOURCES chrome/page_overlay_mac.m system/external_url_mac.m
+        system/web_platform_mac.m)
     target_sources(causality-browser PRIVATE ${BROWSER_MAC_SOURCES})
     set_source_files_properties(${BROWSER_MAC_SOURCES} PROPERTIES COMPILE_OPTIONS -fobjc-arc)
     target_include_directories(causality-browser SYSTEM PRIVATE "${Vulkan_INCLUDE_DIR}")
@@ -37,10 +40,25 @@ elseif(WIN32)
 endif()
 
 if(NOT APPLE)
-    target_sources(causality-browser PRIVATE chrome/page_overlay_stub.c system/external_url_stub.c)
+    target_sources(causality-browser PRIVATE chrome/page_overlay_stub.c system/external_url_stub.c
+        system/web_platform_stub.c)
 endif()
 
 # A generator expression suppresses the configuration suffix of multi-config generators.
 set_target_properties(causality-browser PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "$<1:${PROJECT_SOURCE_DIR}/bin>"
 )
+
+if(APPLE)
+    # Camera and microphone access, and a stable website data location, require a signed bundle.
+    set(BROWSER_CODESIGN_IDENTITY "-" CACHE STRING "Code signing identity; - signs ad hoc")
+    set_target_properties(causality-browser PROPERTIES
+        MACOSX_BUNDLE TRUE
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/system/Info.plist.in"
+    )
+    add_custom_command(TARGET causality-browser POST_BUILD
+        COMMAND codesign --force --sign "${BROWSER_CODESIGN_IDENTITY}"
+                "$<TARGET_BUNDLE_DIR:causality-browser>"
+        VERBATIM
+    )
+endif()
