@@ -3,6 +3,9 @@ add_executable(causality-browser
     appearance/theme.c
     appearance/theme_preferences.c
     browser/address.c
+    browser/library.c
+    browser/passwords.c
+    browser/places.c
     browser/session.c
     browser/tabs.c
     browser/window.c
@@ -14,7 +17,7 @@ target_compile_definitions(causality-browser PRIVATE BROWSER_VERSION="${PROJECT_
 
 if(APPLE)
     set(BROWSER_MAC_SOURCES chrome/page_overlay_mac.m system/external_url_mac.m
-        system/web_platform_mac.m)
+        system/web_platform_mac.m system/credentials_mac.m system/notifications_mac.m)
     target_sources(causality-browser PRIVATE ${BROWSER_MAC_SOURCES})
     set_source_files_properties(${BROWSER_MAC_SOURCES} PROPERTIES COMPILE_OPTIONS -fobjc-arc)
     target_include_directories(causality-browser SYSTEM PRIVATE "${Vulkan_INCLUDE_DIR}")
@@ -28,6 +31,8 @@ if(APPLE)
         "-framework CoreGraphics"
         "-framework IOSurface"
         "-framework IOKit"
+        "-framework Security"
+        "-framework UserNotifications"
     )
 elseif(WIN32)
     target_link_libraries(causality-browser PRIVATE advapi32)
@@ -41,7 +46,8 @@ endif()
 
 if(NOT APPLE)
     target_sources(causality-browser PRIVATE chrome/page_overlay_stub.c system/external_url_stub.c
-        system/web_platform_stub.c)
+        system/web_platform_stub.c system/credentials_stub.c
+        system/notifications_stub.c)
 endif()
 
 # A generator expression suppresses the configuration suffix of multi-config generators.

@@ -1,17 +1,14 @@
 # WebView gaps and freeze investigation
 
 A freeze was reported in Gmail and Google Chat. Root cause is unconfirmed: no
-hang or crash report, and the last logged run (2026-11-25 02:47-02:49) ended
-with a normal exit.
-
-Fixed on macOS: linked popups, `window.close`, queued per-tab dialogs, external
-links, `blob:` navigation and downloads.
+hang or crash report existed. Popup, dialog, link and download gaps found then
+are fixed on macOS, and swapchain waits are now bounded (250 ms, then retry).
 
 Open:
 
-- `swapchain.c`: fence wait and image acquire use infinite timeouts on the main
-  thread, which also hosts WebKit.
-- Windows and Linux backends provide none of the popup or download behavior.
+- `viewport.c` still waits without a timeout (unused by the browser).
+- No service worker push, screen sharing check, or login filling in subframes.
+- Windows and Linux backends lack the macOS-only web view features.
 
 To diagnose a live freeze: `sample causality-browser 5 -file <path>`.
 Use `/usr/bin/log`; `log` is a zsh builtin.

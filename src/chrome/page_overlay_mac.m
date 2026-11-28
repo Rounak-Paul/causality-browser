@@ -139,6 +139,8 @@ static NSEvent *route_key(BrowserPageOverlayController *owner, NSEvent *event)
         else if ([key isEqualToString:@"w"]) action = BROWSER_OVERLAY_CLOSE_TAB;
         else if ([key isEqualToString:@"["]) action = BROWSER_OVERLAY_BACK;
         else if ([key isEqualToString:@"]"]) action = BROWSER_OVERLAY_FORWARD;
+        else if ([key isEqualToString:@"d"]) action = BROWSER_OVERLAY_BOOKMARK;
+        else if ([key isEqualToString:@"y"]) action = BROWSER_OVERLAY_HISTORY;
         else return event;
     } else {
         return event;

@@ -1,7 +1,3 @@
-#if defined(__linux__)
-#define _POSIX_C_SOURCE 200809L
-#endif
-
 #include "session.h"
 #include "../system/data_path.h"
 
@@ -9,17 +5,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
-#include <sys/stat.h>
-#endif
-
 #define SESSION_FILE "session"
 #define SESSION_HEADER "causality-session\t1"
 
-enum { SESSION_BYTES_MAX = 8 * 1024 * 1024, SESSION_PATH_MAX = 4096 };
+enum { SESSION_BYTES_MAX = 32 * 1024 * 1024 };
+
+static const char base64_digits[] =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /** Returns a heap copy of text, treating NULL as empty. */
 static char *copy_text(const char *text)
@@ -69,29 +61,60 @@ void browser_session_free(BrowserSession *session)
     for (size_t i = 0; i < session->tab_count; ++i) {
         free(session->tabs[i].url);
         free(session->tabs[i].title);
+        free(session->tabs[i].state);
     }
     free(session->tabs);
     free(session->groups);
     *session = (BrowserSession){0};
 }
 
-/** Splits the next tab-separated field from *cursor, returning NULL when none remain. */
-static char *next_field(char **cursor)
+bool browser_session_set_state(BrowserSession *session, const void *state, size_t size)
 {
-    char *field = *cursor;
-    if (!field)
-        return NULL;
-    char *end = strchr(field, '\t');
-    if (end)
-        *end++ = '\0';
-    *cursor = end;
-    return field;
+    if (!session->tab_count || !size || size > BROWSER_PAGE_STATE_MAX)
+        return false;
+    unsigned char *copy = malloc(size);
+    if (!copy)
+        return false;
+    memcpy(copy, state, size);
+    BrowserSessionTab *tab = &session->tabs[session->tab_count - 1];
+    free(tab->state);
+    tab->state = copy;
+    tab->state_size = size;
+    return true;
+}
+
+/** Decodes padded base64 text onto the last tab, ignoring malformed input. */
+static void read_state(BrowserSession *session, const char *text)
+{
+    size_t length = strlen(text);
+    if (!length || length % 4 || length / 4 * 3 > BROWSER_PAGE_STATE_MAX + 2)
+        return;
+    unsigned char *bytes = malloc(length / 4 * 3);
+    if (!bytes)
+        return;
+    size_t size = 0;
+    unsigned value = 0, bits = 0;
+    for (size_t i = 0; i < length && text[i] != '='; ++i) {
+        const char *digit = strchr(base64_digits, text[i]);
+        if (!digit) {
+            free(bytes);
+            return;
+        }
+        value = (value << 6 | (unsigned)(digit - base64_digits)) & 0xffffffu;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            bytes[size++] = (unsigned char)(value >> bits);
+        }
+    }
+    browser_session_set_state(session, bytes, size);
+    free(bytes);
 }
 
 /** Parses a whole field as a decimal integer within [minimum, maximum]. */
 static bool read_number(char **cursor, long minimum, long maximum, long *value)
 {
-    const char *field = next_field(cursor);
+    const char *field = browser_data_field(cursor);
     if (!field || !*field)
         return false;
     char *end;
@@ -99,11 +122,16 @@ static bool read_number(char **cursor, long minimum, long maximum, long *value)
     return !*end && *value >= minimum && *value <= maximum;
 }
 
-/** Applies one record line to session, ignoring records that do not parse. */
-static void read_record(BrowserSession *session, char *line)
+/**
+ * Applies one record line to session, ignoring records that do not parse. after_tab reports
+ * whether the previous line added a tab, which a state record then belongs to.
+ */
+static void read_record(BrowserSession *session, char *line, bool *after_tab)
 {
+    bool follows_tab = *after_tab;
+    *after_tab = false;
     char *cursor = line;
-    const char *kind = next_field(&cursor);
+    const char *kind = browser_data_field(&cursor);
     long a, b, c, d;
     if (strcmp(kind, "window") == 0) {
         if (read_number(&cursor, -100000, 100000, &a) && read_number(&cursor, -100000, 100000, &b) &&
@@ -120,12 +148,16 @@ static void read_record(BrowserSession *session, char *line)
     } else if (strcmp(kind, "group") == 0) {
         if (read_number(&cursor, 0, 1, &a) && cursor && *cursor)
             browser_session_add_group(session, cursor, a != 0);
+    } else if (strcmp(kind, "state") == 0) {
+        if (follows_tab && cursor)
+            read_state(session, cursor);
     } else if (strcmp(kind, "tab") == 0) {
         if (read_number(&cursor, 0, 1, &a) && read_number(&cursor, 0, 1000, &b) &&
             read_number(&cursor, -1, (long)session->group_count - 1, &c)) {
-            const char *url = next_field(&cursor);
-            if (url && *url &&
-                browser_session_add_tab(session, url, cursor, (int)c, (unsigned)b) && a)
+            const char *url = browser_data_field(&cursor);
+            *after_tab = url && *url &&
+                browser_session_add_tab(session, url, cursor, (int)c, (unsigned)b);
+            if (*after_tab && a)
                 session->active = session->tab_count - 1;
         }
     }
@@ -133,24 +165,12 @@ static void read_record(BrowserSession *session, char *line)
 
 bool browser_session_load(BrowserSession *session)
 {
-    char path[SESSION_PATH_MAX];
-    if (!browser_data_path(SESSION_FILE, path, sizeof(path)))
+    char *text = browser_data_read(SESSION_FILE, SESSION_BYTES_MAX);
+    if (!text)
         return false;
-    FILE *file = fopen(path, "rb");
-    if (!file)
-        return false;
-    long size = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
-    char *text = size > 0 && size <= SESSION_BYTES_MAX && fseek(file, 0, SEEK_SET) == 0
-        ? malloc((size_t)size + 1) : NULL;
-    bool read = text && fread(text, 1, (size_t)size, file) == (size_t)size;
-    fclose(file);
-    if (!read) {
-        free(text);
-        return false;
-    }
-    text[size] = '\0';
 
     bool known = false;
+    bool after_tab = false;
     for (char *line = text, *end; (end = strchr(line, '\n')) != NULL; line = end + 1) {
         *end = '\0';
         if (line == text) {
@@ -158,23 +178,31 @@ bool browser_session_load(BrowserSession *session)
             if (!known)
                 break;
         } else {
-            read_record(session, line);
+            read_record(session, line, &after_tab);
         }
     }
     free(text);
     return known;
 }
 
-/** Writes text as one field, replacing the control characters that delimit records. */
-static void write_field(FILE *file, const char *text)
+/** Writes bytes as padded base64. */
+static void write_base64(FILE *file, const unsigned char *bytes, size_t size)
 {
-    for (const unsigned char *byte = (const unsigned char *)text; *byte; ++byte)
-        fputc(*byte < ' ' ? ' ' : *byte, file);
+    for (size_t i = 0; i < size; i += 3) {
+        unsigned value = (unsigned)bytes[i] << 16;
+        if (i + 1 < size) value |= (unsigned)bytes[i + 1] << 8;
+        if (i + 2 < size) value |= bytes[i + 2];
+        fputc(base64_digits[value >> 18], file);
+        fputc(base64_digits[value >> 12 & 63], file);
+        fputc(i + 1 < size ? base64_digits[value >> 6 & 63] : '=', file);
+        fputc(i + 2 < size ? base64_digits[value & 63] : '=', file);
+    }
 }
 
-/** Writes every record of session and reports whether the stream stayed healthy. */
-static bool write_records(FILE *file, const BrowserSession *session)
+/** Writes every record of a session. */
+static bool write_records(FILE *file, const void *data)
 {
+    const BrowserSession *session = data;
     fputs(SESSION_HEADER "\n", file);
     if (session->has_window)
         fprintf(file, "window\t%d\t%d\t%d\t%d\n", session->x, session->y,
@@ -182,45 +210,26 @@ static bool write_records(FILE *file, const BrowserSession *session)
     fprintf(file, "rail\t%d\n", session->expanded);
     for (size_t i = 0; i < session->group_count; ++i) {
         fprintf(file, "group\t%d\t", session->groups[i].collapsed);
-        write_field(file, session->groups[i].name);
+        browser_data_put_field(file, session->groups[i].name);
         fputc('\n', file);
     }
     for (size_t i = 0; i < session->tab_count; ++i) {
         const BrowserSessionTab *tab = &session->tabs[i];
         fprintf(file, "tab\t%d\t%u\t%d\t", i == session->active, tab->zoom, tab->group);
-        write_field(file, tab->url);
+        browser_data_put_field(file, tab->url);
         fputc('\t', file);
-        write_field(file, tab->title);
+        browser_data_put_field(file, tab->title);
         fputc('\n', file);
+        if (tab->state) {
+            fputs("state\t", file);
+            write_base64(file, tab->state, tab->state_size);
+            fputc('\n', file);
+        }
     }
-    return !ferror(file);
+    return true;
 }
 
 bool browser_session_save(const BrowserSession *session)
 {
-    char path[SESSION_PATH_MAX];
-    char temporary[SESSION_PATH_MAX];
-    if (!browser_data_path(SESSION_FILE, path, sizeof(path)) ||
-        !browser_data_path(SESSION_FILE ".new", temporary, sizeof(temporary)))
-        return false;
-    FILE *file = fopen(temporary, "wb");
-    if (!file)
-        return false;
-#ifndef _WIN32
-    if (fchmod(fileno(file), S_IRUSR | S_IWUSR) != 0) {
-        fclose(file);
-        remove(temporary);
-        return false;
-    }
-#endif
-    bool written = write_records(file, session);
-    written = fclose(file) == 0 && written;
-#ifdef _WIN32
-    written = written && MoveFileExA(temporary, path, MOVEFILE_REPLACE_EXISTING);
-#else
-    written = written && rename(temporary, path) == 0;
-#endif
-    if (!written)
-        remove(temporary);
-    return written;
+    return browser_data_write(SESSION_FILE, write_records, session);
 }

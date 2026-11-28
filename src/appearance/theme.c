@@ -1,11 +1,11 @@
 #include "theme.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#include <stdio.h>
 #elif defined(__linux__)
 #include <unistd.h>
 #endif
@@ -123,6 +123,27 @@ static const char rail_styles[] =
     ".group-name { height: 32px; flex-grow: 1; flex-basis: 0; min-width: 0; padding: 0 6px; font-size: 12px;"
     "              color: var(--ca-text-bright); background: var(--ca-bg-surface); border-radius: 7px; }";
 
+static const char library_styles[] =
+    ".library { flex-grow: 1; width: 100%; min-height: 0; padding: 12px; gap: 8px; align-items: stretch;"
+    "           background: var(--ca-bg-base); border-radius: 14px; }"
+    ".page-overlap .library { padding-bottom: 62px; }"
+    ".library-head { height: 34px; gap: 8px; align-items: center; flex-shrink: 0; }"
+    ".library-modes { width: 220px; flex-grow: 1; flex-shrink: 1; }"
+    ".library-search { height: 34px; flex-shrink: 0; padding: 0 9px; font-size: 13px;"
+    "                  color: var(--ca-text-bright); background: var(--ca-bg-surface); border-radius: 9px; }"
+    ".library-list { flex-grow: 1; min-height: 0; overflow-y: auto; gap: 2px; align-items: stretch; }"
+    ".library-row { width: 100%; height: 34px; gap: 4px; align-items: center; flex-shrink: 0; }"
+    ".library-link { height: 32px; flex-grow: 1; flex-basis: 0; min-width: 0; overflow: hidden; padding: 0 9px;"
+    "    text-align: left; font-size: 13px; color: var(--ca-text-bright); background: transparent; border-radius: 7px; }"
+    ".library-link:hover { background: var(--ca-bg-surface); }"
+    ".library-link:focus, .prompt-button:focus { border: 1px solid var(--ca-accent); }"
+    ".prompt-bar { flex-shrink: 0; gap: 8px; align-items: center; padding: 8px 12px; background: var(--ca-bg-elevated); }"
+    ".page-overlap .prompt-bar { margin-bottom: 56px; }"
+    ".prompt-text { flex-grow: 1; flex-basis: 0; min-width: 0; font-size: 13px; color: var(--ca-text-bright); }"
+    ".prompt-button { height: 30px; padding: 0 12px; flex-shrink: 0; font-size: 13px; text-align: center;"
+    "    color: var(--ca-text-bright); background: var(--ca-bg-surface); border-radius: 7px; }"
+    ".prompt-button:hover { background: var(--ca-bg-overlay); }";
+
 static const uint32_t canvas_rgb[BROWSER_THEME_COUNT] = {
     [BROWSER_THEME_DARK] = 0x171b22,
     [BROWSER_THEME_LIGHT] = 0xf0f3f8,
@@ -211,10 +232,10 @@ const char *browser_theme_name(BrowserTheme theme)
 
 Ca_Stylesheet *browser_theme_create(BrowserTheme theme, uint32_t *canvas_color)
 {
-    char css[sizeof(browser_styles) + sizeof(menu_styles) + sizeof(rail_styles) - 2];
-    memcpy(css, browser_styles, sizeof(browser_styles) - 1);
-    memcpy(css + sizeof(browser_styles) - 1, menu_styles, sizeof(menu_styles) - 1);
-    memcpy(css + sizeof(browser_styles) + sizeof(menu_styles) - 2, rail_styles, sizeof(rail_styles));
+    char css[sizeof(browser_styles) + sizeof(menu_styles) + sizeof(rail_styles) +
+             sizeof(library_styles) - 3];
+    snprintf(css, sizeof(css), "%s%s%s%s", browser_styles, menu_styles, rail_styles,
+             library_styles);
     Ca_Stylesheet *stylesheet = ca_css_parse(css);
     if (!stylesheet)
         return NULL;

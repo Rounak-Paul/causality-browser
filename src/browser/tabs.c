@@ -26,6 +26,8 @@ struct BrowserTabRequest {
     Ca_WebViewPopup *popup;
     char *url;
     const char *title;
+    const unsigned char *state;
+    size_t state_size;
     size_t zoom;
     bool select;
     bool deferred;
@@ -92,16 +94,21 @@ static void free_tab(BrowserTab *tab)
     free(tab->error);
     free(tab->url);
     free(tab->title);
+    free(tab->state);
     free(tab);
 }
 
-/** Loads the address of a restored tab the first time it is shown. */
+/** Loads a restored tab, with its page history when possible, the first time it is shown. */
 static void load_deferred(BrowserTab *tab)
 {
     if (!tab->unloaded)
         return;
     tab->unloaded = false;
-    if (!ca_webview_load_url(tab->view, browser_tab_url(tab)))
+    bool restored = ca_webview_restore_state(tab->view, tab->state, tab->state_size);
+    free(tab->state);
+    tab->state = NULL;
+    tab->state_size = 0;
+    if (!restored && !ca_webview_load_url(tab->view, browser_tab_url(tab)))
         replace_text(&tab->error, "The saved page could not be opened.");
 }
 
@@ -286,22 +293,19 @@ static void on_tab_event(Ca_WebView *view, const Ca_WebViewEvent *event, void *d
             tabs->list_dirty = true;
         }
         return;
+    case CA_WEBVIEW_EVENT_ISOLATED_MESSAGE:
+    case CA_WEBVIEW_EVENT_NOTIFICATION:
+        tabs->on_event(tab, event, tabs->data);
+        return;
     case CA_WEBVIEW_EVENT_DOWNLOAD_STARTED:
         /* A window opened only to start a download has no page to keep open. */
         if (tab->scripted && (!*event->url || strcmp(event->url, BROWSER_START_URL) == 0))
             tab->closing = true;
-        tabs->on_event(event, tabs->data);
-        return;
-    case CA_WEBVIEW_EVENT_DOWNLOAD_FINISHED:
-    case CA_WEBVIEW_EVENT_DOWNLOAD_FAILED:
-    case CA_WEBVIEW_EVENT_EXTERNAL_URL:
-        tabs->on_event(event, tabs->data);
-        return;
+        break;
     default:
         break;
     }
-    if (tab == tabs->active)
-        tabs->on_event(event, tabs->data);
+    tabs->on_event(tab, event, tabs->data);
 }
 
 /** Reuses keyed WebView wrappers and mounts the newly appended tab. */
@@ -319,6 +323,7 @@ static void sync_pages(BrowserTabs *tabs, BrowserTab *added, const char *url,
             .url = tab == added ? url : NULL, .popup = tab == added ? popup : NULL, .style = "page", .id = "document",
             .on_event = on_tab_event, .on_navigate = tabs->allow_navigation, .user_data = tab,
             .application_name = tabs->application_name,
+            .isolated_script = tabs->isolated_script,
         });
         ca_div_end();
     }
@@ -343,6 +348,13 @@ static BrowserTab *add_tab(BrowserTabs *tabs, BrowserTabRequest *request)
         replace_text(&tab->url, request->url);
     if (request->title && *request->title)
         replace_text(&tab->title, request->title);
+    if (request->deferred && request->state_size) {
+        tab->state = malloc(request->state_size);
+        if (tab->state) {
+            memcpy(tab->state, request->state, request->state_size);
+            tab->state_size = request->state_size;
+        }
+    }
     tab->scripted = request->popup != NULL;
     tab->start = !tab->scripted && strcmp(url, BROWSER_START_URL) == 0;
     snprintf(tab->key, sizeof(tab->key), "tab-%" PRIu64, ++tabs->next_key);
@@ -795,6 +807,8 @@ static void restore_session(BrowserTabs *tabs, const BrowserSession *session, bo
             .group = groups && saved->group >= 0 ? groups[saved->group] : NULL,
             .url = saved->url,
             .title = saved->title,
+            .state = saved->state,
+            .state_size = saved->state_size,
             .zoom = saved->zoom,
             .deferred = !start,
         };
@@ -831,6 +845,34 @@ void browser_tabs_build_pages(BrowserTabs *tabs, const BrowserSession *session,
         build_list(tabs);
 }
 
+BrowserTab *browser_tabs_find(const BrowserTabs *tabs, const char *key)
+{
+    BrowserTab *tab = tabs->first;
+    while (tab && strcmp(tab->key, key) != 0)
+        tab = tab->next;
+    return tab;
+}
+
+void browser_tabs_show(BrowserTab *tab)
+{
+    tab->requested = true;
+    ca_instance_wake();
+}
+
+/** Saves the page history of a restorable tab alongside its session record. */
+static void snapshot_state(const BrowserTab *tab, BrowserSession *session)
+{
+    if (tab->unloaded) {
+        browser_session_set_state(session, tab->state, tab->state_size);
+        return;
+    }
+    size_t size = ca_webview_save_state(tab->view, NULL, 0);
+    unsigned char *state = size && size <= BROWSER_PAGE_STATE_MAX ? malloc(size) : NULL;
+    if (state && ca_webview_save_state(tab->view, state, size) == size)
+        browser_session_set_state(session, state, size);
+    free(state);
+}
+
 void browser_tab_reload(BrowserTab *tab)
 {
     if (!*ca_webview_url(tab->view) && tab->url)
@@ -862,6 +904,8 @@ bool browser_tabs_snapshot(const BrowserTabs *tabs, BrowserSession *session)
             session->active = session->tab_count;
         if (!browser_session_add_tab(session, url, tab->title, index, (unsigned)tab->zoom))
             return false;
+        if (!tab->start)
+            snapshot_state(tab, session);
     }
     return true;
 }
@@ -892,6 +936,12 @@ void browser_tabs_tick(BrowserTabs *tabs)
         BrowserTabGroup *group = tabs->remove_group;
         tabs->remove_group = NULL;
         remove_group(tabs, group);
+    }
+    for (BrowserTab *tab = tabs->first; tab; tab = tab->next) {
+        if (tab->requested) {
+            tab->requested = false;
+            select_tab(tabs, tab);
+        }
     }
     if (tabs->list_dirty)
         build_list(tabs);

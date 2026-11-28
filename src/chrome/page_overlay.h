@@ -13,6 +13,8 @@ typedef enum BrowserPageOverlayAction {
     BROWSER_OVERLAY_ESCAPE,
     BROWSER_OVERLAY_NEW_TAB,
     BROWSER_OVERLAY_CLOSE_TAB,
+    BROWSER_OVERLAY_BOOKMARK,
+    BROWSER_OVERLAY_HISTORY,
 } BrowserPageOverlayAction;
 
 typedef bool (*BrowserPageOverlayActionFn)(BrowserPageOverlayAction action, void *data);

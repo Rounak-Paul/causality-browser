@@ -25,6 +25,8 @@ typedef struct BrowserTab {
     char *error;
     char *url;
     char *title;
+    unsigned char *state;
+    size_t state_size;
     size_t zoom;
     bool start;
     bool loading;
@@ -33,6 +35,7 @@ typedef struct BrowserTab {
     bool closing;
     bool attention;
     bool unloaded;
+    bool requested;
 } BrowserTab;
 
 /** Owns a window's tab collection and the retained rail and page containers. */
@@ -61,9 +64,10 @@ struct BrowserTabs {
     bool changed;
     bool supported;
     const char *application_name;
+    const char *isolated_script;
     void (*on_select)(void *data);
     void (*on_page_added)(void *data);
-    void (*on_event)(const Ca_WebViewEvent *event, void *data);
+    void (*on_event)(BrowserTab *tab, const Ca_WebViewEvent *event, void *data);
     void (*on_error)(const char *message, void *data);
     Ca_WebViewNavigateFn allow_navigation;
     void *data;
@@ -85,6 +89,12 @@ const char *browser_tab_url(const BrowserTab *tab);
 
 /** Reloads the tab's page, retrying its address when nothing has loaded. */
 void browser_tab_reload(BrowserTab *tab);
+
+/** Returns the tab with the given key, or NULL after it closes. */
+BrowserTab *browser_tabs_find(const BrowserTabs *tabs, const char *key);
+
+/** Queues selection of a tab. */
+void browser_tabs_show(BrowserTab *tab);
 
 /** Records the rail, groups, and restorable tabs into an empty session. */
 bool browser_tabs_snapshot(const BrowserTabs *tabs, BrowserSession *session);

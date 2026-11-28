@@ -29,8 +29,9 @@ closes that tab.
 ## Between launches
 
 The browser restores its tabs, groups, selected tab, per-tab zoom, tab rail,
-and window size and position. Restored pages load when first selected. Back
-and forward history is not restored.
+and window size and position. Restored pages load when first selected, and a
+restored tab does not send notifications until then. Back and forward history
+is restored on macOS 12 and later.
 
 On macOS, website sign-ins and storage are kept, including cookies a site
 marks for the current session only, so sign out of a site to end its session;
@@ -43,7 +44,28 @@ The first time a site asks for the camera or microphone, the browser asks you,
 then macOS may ask about the app. Approvals are remembered; **Reset site
 permissions** in the **…** menu clears them. Open the app through Finder or
 `open`: if you run the executable from a terminal, macOS attributes the request
-to the terminal and can end the browser. Web notifications are not supported.
+to the terminal and can end the browser.
+
+## History and bookmarks
+
+**Bookmark this page** (Cmd/Ctrl+D) saves the current address. **Bookmarks**
+and **History** (Cmd/Ctrl+Y) open a searchable list of the newest 100 matches;
+**×** removes an entry and **Clear history** erases the history. Up to 5,000
+visited addresses are kept.
+
+## Passwords (macOS)
+
+When you sign in on an HTTPS site, the browser offers to save the password in
+your keychain, and fills it in the next time. Sign-in forms inside embedded
+frames are not filled. **Forget saved passwords** removes everything the
+browser saved. macOS may ask to allow keychain access after a rebuild.
+
+## Notifications (macOS 11 and later)
+
+A site that asks to notify you needs your approval, and macOS asks once to
+allow the app's notifications. Click a notification to return to its tab.
+Notifications arrive only while the browser is running with that page loaded;
+background push is not supported.
 
 ## Appearance
 

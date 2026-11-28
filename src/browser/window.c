@@ -1,11 +1,15 @@
 #include "window.h"
 #include "address.h"
+#include "library.h"
+#include "passwords.h"
+#include "places.h"
 #include "session.h"
 #include "tabs.h"
 #include "../appearance/theme.h"
 #include "../chrome/page_overlay.h"
 #include "../system/data_path.h"
 #include "../system/external_url.h"
+#include "../system/notifications.h"
 #include "../system/web_platform.h"
 
 #include <ca_icons.h>
@@ -69,6 +73,12 @@ typedef struct BrowserWindow {
     Ca_Button *zoom_in;
     Ca_Button *theme_choices[BROWSER_THEME_COUNT];
     Ca_Button *reset_permissions;
+    Ca_Button *forget_passwords;
+    Ca_Button *bookmark;
+    BrowserPlaces places;
+    BrowserLibrary library;
+    BrowserPasswords passwords;
+    bool confirming_forget;
     Ca_Label *status;
     BrowserSession restored;
     char application_name[128];
@@ -166,6 +176,59 @@ static void update_address_action(BrowserWindow *browser)
         ca_tooltip_set_text(browser->address_tooltip, hint);
 }
 
+/** Closes the history and bookmarks panel and returns to the page. */
+static void close_library(BrowserWindow *browser)
+{
+    browser_library_hide(&browser->library);
+    ca_set_hidden(browser->page_surface, false);
+}
+
+/** Replaces the page with the history or bookmarks panel. */
+static void open_library(BrowserWindow *browser, bool history)
+{
+    if (!browser->library.panel || !browser->tabs.active)
+        return;
+    browser_tabs_reveal_page(&browser->tabs);
+    ca_webview_blur(browser->tabs.active->view);
+    ca_set_hidden(browser->page_surface, true);
+    browser_library_show(&browser->library, history);
+}
+
+/** Returns the active tab's address when it is a page that can be remembered. */
+static const char *rememberable_url(const BrowserWindow *browser)
+{
+    const BrowserTab *tab = browser->tabs.active;
+    const char *url = tab && !tab->start ? browser_tab_url(tab) : "";
+    return strncmp(url, "http://", 7) == 0 || strncmp(url, "https://", 8) == 0 ? url : "";
+}
+
+/** Labels the bookmark command for the active page. */
+static void update_bookmark_command(BrowserWindow *browser)
+{
+    if (!browser->bookmark)
+        return;
+    const char *url = rememberable_url(browser);
+    ca_set_disabled(browser->bookmark, !*url);
+    ca_set_text(browser->bookmark, *url && browser_places_bookmarked(&browser->places, url)
+                ? CA_ICON_NF_COD_STAR_FULL "   Remove bookmark"
+                : CA_ICON_NF_COD_STAR_EMPTY "   Bookmark this page");
+}
+
+/** Adds or removes a bookmark for the active page. */
+static void toggle_bookmark(BrowserWindow *browser)
+{
+    const char *url = rememberable_url(browser);
+    if (!*url)
+        return;
+    const char *title = browser->tabs.active->title ? browser->tabs.active->title : "";
+    bool added = !browser_places_bookmarked(&browser->places, url);
+    if (!browser_places_toggle_bookmark(&browser->places, url, title))
+        show_status(browser, "The bookmark could not be added.");
+    else
+        show_status(browser, added ? "Bookmarked." : "Bookmark removed.");
+    update_bookmark_command(browser);
+}
+
 /** Swaps the start surface and page frame while keeping the native view alive. */
 static void show_start(BrowserWindow *browser, bool show)
 {
@@ -201,6 +264,12 @@ static void set_menu_open(BrowserWindow *browser, bool open)
     if (!browser->menu || browser->menu_open == open)
         return;
     browser->menu_open = open;
+    if (open)
+        update_bookmark_command(browser);
+    if (!open && browser->forget_passwords) {
+        browser->confirming_forget = false;
+        ca_set_text(browser->forget_passwords, CA_ICON_NF_COD_KEY "   Forget saved passwords");
+    }
     ca_set_hidden(browser->menu, !open);
     ca_set_style(browser->menu_toggle, open ? "icon-button menu-toggle selected" : "icon-button menu-toggle");
     if (!open && browser->copy_address)
@@ -229,11 +298,57 @@ static void show_download(BrowserWindow *browser, const char *action, const char
     show_status(browser, message);
 }
 
-/** Projects native browser events into the chrome without rebuilding the page. */
-static void on_page_event(const Ca_WebViewEvent *event, void *data)
+/** Records visits and page titles in the history. */
+static void record_history(BrowserWindow *browser, const Ca_WebViewEvent *event)
+{
+    if (strncmp(event->url, "http://", 7) != 0 && strncmp(event->url, "https://", 8) != 0)
+        return;
+    if (event->type == CA_WEBVIEW_EVENT_LOAD_FINISHED ||
+        (event->type == CA_WEBVIEW_EVENT_URL_CHANGED && !event->loading))
+        browser_places_visit(&browser->places, event->url, event->title);
+    else if (event->type == CA_WEBVIEW_EVENT_TITLE_CHANGED && !event->loading)
+        browser_places_retitle(&browser->places, event->url, event->title);
+}
+
+/** Posts a page's notification, tagged so that activating it returns to the tab. */
+static void show_notification(const BrowserTab *tab, const Ca_WebViewNotification *notification)
+{
+    char token[sizeof(tab->key) + 24];
+    snprintf(token, sizeof(token), "%s %llu", tab->key, (unsigned long long)notification->id);
+    browser_notifications_show(token, notification->title, notification->origin,
+                               notification->body);
+}
+
+/** Selects the tab behind an activated notification and tells its page. */
+static void on_notification_activated(const char *token, void *data)
 {
     BrowserWindow *browser = data;
+    char key[sizeof(((BrowserTab *)0)->key)];
+    const char *separator = strchr(token, ' ');
+    if (!separator || (size_t)(separator - token) >= sizeof(key))
+        return;
+    memcpy(key, token, (size_t)(separator - token));
+    key[separator - token] = '\0';
+    BrowserTab *tab = browser_tabs_find(&browser->tabs, key);
+    if (!tab)
+        return;
+    close_library(browser);
+    browser_tabs_show(tab);
+    ca_webview_notification_clicked(tab->view, strtoull(separator + 1, NULL, 10));
+}
+
+/** Projects native browser events into the chrome without rebuilding the page. */
+static void on_page_event(BrowserTab *tab, const Ca_WebViewEvent *event, void *data)
+{
+    BrowserWindow *browser = data;
+    record_history(browser, event);
     switch (event->type) {
+    case CA_WEBVIEW_EVENT_ISOLATED_MESSAGE:
+        browser_passwords_receive(&browser->passwords, tab->view, event->origin, event->detail);
+        return;
+    case CA_WEBVIEW_EVENT_NOTIFICATION:
+        show_notification(tab, event->notification);
+        return;
     case CA_WEBVIEW_EVENT_DOWNLOAD_STARTED:
         show_download(browser, "Downloading", event->detail);
         return;
@@ -251,6 +366,8 @@ static void on_page_event(const Ca_WebViewEvent *event, void *data)
         break;
     }
 
+    if (tab != browser->tabs.active)
+        return;
     if (browser->loading != event->loading) {
         browser->loading = event->loading;
         update_address_action(browser);
@@ -267,6 +384,7 @@ static void on_page_event(const Ca_WebViewEvent *event, void *data)
             update_address_action(browser);
         }
         update_page_commands(browser, event->url);
+        update_bookmark_command(browser);
         break;
     }
     case CA_WEBVIEW_EVENT_TITLE_CHANGED:
@@ -312,6 +430,7 @@ static void submit_address(BrowserWindow *browser, const char *text)
         return;
     }
 
+    close_library(browser);
     ca_set_text(browser->address, url);
     if (browser->start_search)
         ca_set_text(browser->start_search, "");
@@ -341,7 +460,7 @@ static void update_chrome(BrowserWindow *browser)
     BrowserSurfaceRect page = {.radius = 14.0f};
     BrowserSurfaceRect dock = {0};
     if (!browser->content_hidden && !browser->compact_menu && !browser->showing_start &&
-        current_page(browser)) {
+        !browser->library.open && current_page(browser)) {
         ca_div_screen_rect(browser->page_surface, &page.x, &page.y, &page.width, &page.height);
     }
     if (browser->page_overlap && !browser->content_hidden) {
@@ -362,6 +481,8 @@ static double now_seconds(void)
 /** Writes the window and tab state, and asks the engine's session cookies to follow. */
 static void save_session(BrowserWindow *browser, bool wait_for_cookies)
 {
+    if (!browser_places_save(&browser->places))
+        fputs("Could not save the history and bookmarks.\n", stderr);
     if (!browser->tabs.active)
         return;
     BrowserSession session = {
@@ -384,7 +505,9 @@ static void schedule_session_save(BrowserWindow *browser)
     bool moved = memcmp(rect, browser->rect, sizeof(rect)) != 0;
     memcpy(browser->rect, rect, sizeof(rect));
     double now = now_seconds();
-    if ((moved || browser->tabs.changed) && browser->save_deadline == 0.0) {
+    bool changed = browser->tabs.changed || browser->places.history.dirty ||
+                   browser->places.bookmarks.dirty;
+    if ((moved || changed) && browser->save_deadline == 0.0) {
         browser->save_deadline = now + session_save_delay;
         ca_instance_request_frame_after(ca_window_instance(browser->window), session_save_delay);
     }
@@ -420,6 +543,7 @@ static void on_frame(void *data)
                   ca_input_key_pressed(input, CA_KEY_KP_ENTER))) {
         submit_address(browser, ca_input_text(input));
     }
+    browser_library_tick(&browser->library);
     update_chrome(browser);
     schedule_session_save(browser);
 }
@@ -433,6 +557,10 @@ static void on_key(const Ca_Event *event, void *data)
 
     if (event->key.key == CA_KEY_ESCAPE && browser->menu_open) {
         set_menu_open(browser, false);
+        return;
+    }
+    if (event->key.key == CA_KEY_ESCAPE && browser->library.open) {
+        close_library(browser);
         return;
     }
 #ifdef __APPLE__
@@ -452,6 +580,11 @@ static void on_key(const Ca_Event *event, void *data)
         focus_address(browser);
     } else if (event->key.key == CA_KEY_R && current_page(browser) && !browser->showing_start) {
         browser_tab_reload(browser->tabs.active);
+    } else if (event->key.key == CA_KEY_D) {
+        toggle_bookmark(browser);
+    } else if (event->key.key == CA_KEY_Y) {
+        set_menu_open(browser, false);
+        open_library(browser, true);
     }
 }
 
@@ -469,6 +602,7 @@ static void on_back(Ca_Button *button, void *data)
 {
     (void)button;
     BrowserWindow *browser = data;
+    close_library(browser);
     ca_webview_go_back(current_page(browser));
 }
 
@@ -477,6 +611,7 @@ static void on_forward(Ca_Button *button, void *data)
 {
     (void)button;
     BrowserWindow *browser = data;
+    close_library(browser);
     ca_webview_go_forward(current_page(browser));
 }
 
@@ -522,6 +657,7 @@ static void on_home(Ca_Button *button, void *data)
     (void)button;
     BrowserWindow *browser = data;
     set_menu_open(browser, false);
+    close_library(browser);
     if (!browser->showing_start && !ca_webview_load_url(current_page(browser), BROWSER_START_URL))
         show_status(browser, "The Start Page could not open.");
 }
@@ -543,6 +679,58 @@ static void on_reset_permissions(Ca_Button *button, void *data)
     (void)data;
     ca_webview_forget_permissions();
     ca_set_text(button, CA_ICON_NF_COD_CHECK "   Permissions reset");
+}
+
+/** Toggles the active page's bookmark from the menu. */
+static void on_bookmark(Ca_Button *button, void *data)
+{
+    (void)button;
+    toggle_bookmark(data);
+}
+
+/** Opens the bookmarks panel from the menu. */
+static void on_show_bookmarks(Ca_Button *button, void *data)
+{
+    (void)button;
+    BrowserWindow *browser = data;
+    set_menu_open(browser, false);
+    open_library(browser, false);
+}
+
+/** Opens the history panel from the menu. */
+static void on_show_history(Ca_Button *button, void *data)
+{
+    (void)button;
+    BrowserWindow *browser = data;
+    set_menu_open(browser, false);
+    open_library(browser, true);
+}
+
+/** Removes every saved password once the user confirms with a second click. */
+static void on_forget_passwords(Ca_Button *button, void *data)
+{
+    BrowserWindow *browser = data;
+    if (!browser->confirming_forget) {
+        browser->confirming_forget = true;
+        ca_set_text(button, CA_ICON_NF_COD_KEY "   Click to remove all");
+        return;
+    }
+    browser->confirming_forget = false;
+    ca_set_text(button, browser_credentials_clear()
+                ? CA_ICON_NF_COD_CHECK "   Passwords removed"
+                : CA_ICON_NF_COD_KEY "   Could not remove passwords");
+}
+
+/** Opens a library entry in the active tab. */
+static void on_library_open(const char *url, void *data)
+{
+    submit_address(data, url);
+}
+
+/** Returns to the page after the library closes itself. */
+static void on_library_close(void *data)
+{
+    close_library(data);
 }
 
 /** Applies a page zoom level and updates its menu controls. */
@@ -594,6 +782,8 @@ static void on_tab_select(void *data)
         ? ca_webview_title(tab->view) : tab->title;
 
     set_menu_open(browser, false);
+    if (browser->library.panel)
+        close_library(browser);
     ca_window_clear_focus(browser->window);
     browser->address_edited = false;
     browser->loading = tab->loading;
@@ -639,11 +829,20 @@ static bool on_overlay_action(BrowserPageOverlayAction action, void *data)
             browser->address_edited = false;
             update_address_action(browser);
             ca_window_clear_focus(browser->window);
+        } else if (browser->library.open) {
+            close_library(browser);
         } else if (browser->tabs.full_width) {
             browser_tabs_reveal_page(&browser->tabs);
         } else {
             return false;
         }
+        break;
+    case BROWSER_OVERLAY_BOOKMARK:
+        toggle_bookmark(browser);
+        break;
+    case BROWSER_OVERLAY_HISTORY:
+        set_menu_open(browser, false);
+        open_library(browser, true);
         break;
     case BROWSER_OVERLAY_NEW_TAB:
         browser_tabs_new(&browser->tabs);
@@ -760,8 +959,22 @@ static void build_menu(BrowserWindow *browser, bool supported)
 #ifdef __APPLE__
         browser->reset_permissions = build_button(browser,
             CA_ICON_NF_COD_SHIELD "   Reset site permissions", "menu-item",
-            "Ask again before a site uses the camera or microphone", on_reset_permissions, false);
+            "Ask sites to request camera, microphone and notification access again", on_reset_permissions, false);
 #endif
+        ca_div_end();
+
+        ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "menu-group"});
+        ca_text(&(Ca_TextDesc){.text = "Library", .style = "menu-heading"});
+        browser->bookmark = build_button(browser, CA_ICON_NF_COD_STAR_EMPTY "   Bookmark this page",
+                                         "menu-item", NULL, on_bookmark, true);
+        build_button(browser, CA_ICON_NF_COD_BOOKMARK "   Bookmarks", "menu-item", NULL,
+                     on_show_bookmarks, false);
+        build_button(browser, CA_ICON_NF_COD_HISTORY "   History", "menu-item", NULL,
+                     on_show_history, false);
+        if (browser_credentials_supported())
+            browser->forget_passwords = build_button(browser,
+                CA_ICON_NF_COD_KEY "   Forget saved passwords", "menu-item", NULL,
+                on_forget_passwords, false);
         ca_div_end();
 
         ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "menu-group"});
@@ -803,7 +1016,15 @@ static void build_window(BrowserWindow *browser, const char *initial_url)
         .application_name = browser_web_application_name(BROWSER_VERSION,
             browser->application_name, sizeof(browser->application_name))
             ? browser->application_name : NULL,
+        .isolated_script = browser_passwords_script(),
     };
+    browser->library = (BrowserLibrary){
+        .places = &browser->places,
+        .on_open = on_library_open,
+        .on_close = on_library_close,
+        .data = browser,
+    };
+    browser->passwords = (BrowserPasswords){.on_error = on_tab_error, .data = browser};
     browser->showing_start = !initial_url;
     browser->page_overlap = browser_page_overlay_floats_dock(browser->overlay);
     ca_ui_begin(browser->window, &(Ca_DivDesc){
@@ -814,6 +1035,7 @@ static void build_window(BrowserWindow *browser, const char *initial_url)
     browser->content = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "browser-content"});
     Ca_Div *workspace = ca_div_begin(&(Ca_DivDesc){.direction = CA_HORIZONTAL, .style = "workspace"});
     ca_div_end();
+    browser_passwords_build(&browser->passwords);
     browser->status = ca_text(&(Ca_TextDesc){.style = "status", .hidden = true, .wrap = true});
     build_toolbar(browser, initial_url, supported);
 
@@ -841,6 +1063,7 @@ static void build_window(BrowserWindow *browser, const char *initial_url)
         ca_div_end();
     }
     ca_div_end();
+    browser_library_build(&browser->library);
     ca_div_end();
     build_menu(browser, current_page(browser) != NULL);
     ca_div_end();
@@ -860,6 +1083,7 @@ static void on_window_close(Ca_Window *window, void *data)
 {
     (void)window;
     BrowserWindow *browser = data;
+    browser_notifications_stop();
     ca_window_get_rect(browser->window, &browser->rect[0], &browser->rect[1],
                        &browser->rect[2], &browser->rect[3]);
     save_session(browser, false);
@@ -903,6 +1127,7 @@ int browser_run(const char *initial_address)
         .requested_theme = theme,
         .zoom = BROWSER_DEFAULT_ZOOM,
     };
+    browser_places_load(&browser.places);
     if (!browser_session_load(&browser.restored))
         browser_session_free(&browser.restored);
     if (browser_data_path(SESSION_COOKIE_FILE, browser.cookie_path, sizeof(browser.cookie_path)))
@@ -929,6 +1154,7 @@ int browser_run(const char *initial_address)
         ca_window_set_canvas_color(browser.window, canvas);
         if (sized && browser_screen_shows(saved->x, saved->y, saved->width))
             ca_window_set_position(browser.window, saved->x, saved->y);
+        browser_notifications_start(on_notification_activated, on_tab_error, &browser);
         build_window(&browser, initial_address ? initial_url : NULL);
         ca_event_set_handler(instance, CA_EVENT_KEY, on_key, &browser);
         while (ca_instance_tick(instance)) {}
@@ -940,6 +1166,9 @@ int browser_run(const char *initial_address)
     }
     ca_instance_destroy(instance);
     browser_tabs_destroy(&browser.tabs);
+    browser_library_destroy(&browser.library);
+    browser_passwords_destroy(&browser.passwords);
+    browser_places_free(&browser.places);
     browser_session_free(&browser.restored);
     ca_css_destroy(browser.stylesheet);
     return result;
