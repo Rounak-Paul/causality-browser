@@ -221,6 +221,62 @@ void browser_places_clear_history(BrowserPlaces *places)
     ++places->revision;
 }
 
+/** Tests whether text starts with prefix, comparing ASCII letters without regard to case. */
+static bool starts_with(const char *text, const char *prefix)
+{
+    for (; *prefix; ++text, ++prefix) {
+        char a = *text, b = *prefix;
+        if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+        if (a != b)
+            return false;
+    }
+    return true;
+}
+
+/** Writes the completion of typed offered by one address, if it offers one. */
+static bool complete_from(const char *address, const char *typed, char *completion, char *url,
+                          size_t capacity)
+{
+    const char *scheme = strstr(address, "://");
+    if (!scheme)
+        return false;
+    const char *shown = starts_with(typed, "http") ? address : scheme + 3;
+    if (shown != address && starts_with(shown, "www.") && !starts_with(typed, "www."))
+        shown += 4;
+    if (!starts_with(shown, typed))
+        return false;
+
+    const char *host_end = scheme + 3 + strcspn(scheme + 3, "/?#");
+    bool site_only = host_end >= shown && strlen(typed) <= (size_t)(host_end - shown);
+    size_t length = site_only ? (size_t)(host_end - shown) : strlen(shown);
+    size_t url_length = site_only ? (size_t)(host_end - address) : strlen(address);
+    if (length >= capacity || url_length + 2 > capacity)
+        return false;
+    memcpy(completion, shown, length);
+    completion[length] = '\0';
+    memcpy(url, address, url_length);
+    if (site_only)
+        url[url_length++] = '/';
+    url[url_length] = '\0';
+    return true;
+}
+
+bool browser_places_complete(const BrowserPlaces *places, const char *typed,
+                             char *completion, char *url, size_t capacity)
+{
+    if (!*typed || strchr(typed, ' '))
+        return false;
+    const BrowserPlaceList *lists[] = {&places->bookmarks, &places->history};
+    for (size_t list = 0; list < sizeof(lists) / sizeof(lists[0]); ++list) {
+        for (size_t i = lists[list]->count; i > 0; --i) {
+            if (complete_from(lists[list]->items[i - 1].url, typed, completion, url, capacity))
+                return true;
+        }
+    }
+    return false;
+}
+
 /** Finds query within text, comparing ASCII letters without regard to case. */
 static bool contains(const char *text, const char *query)
 {

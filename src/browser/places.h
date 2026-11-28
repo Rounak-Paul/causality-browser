@@ -55,5 +55,13 @@ void browser_places_remove(BrowserPlaces *places, BrowserPlaceList *list, const 
 /** Erases the browsing history. */
 void browser_places_clear_history(BrowserPlaces *places);
 
+/**
+ * Completes a partly typed address from bookmarks, then from the newest history. completion
+ * receives the text to show, which starts with typed ignoring ASCII case, and url the address
+ * it stands for. A host alone completes to its site. Returns false when nothing matches.
+ */
+bool browser_places_complete(const BrowserPlaces *places, const char *typed,
+                             char *completion, char *url, size_t capacity);
+
 /** Tests whether the title or address contains query, ignoring ASCII case. */
 bool browser_place_matches(const BrowserPlace *place, const char *query);

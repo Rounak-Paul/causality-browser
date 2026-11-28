@@ -14,6 +14,14 @@ sits inside a rounded frame with a thin edge and slim right and bottom
 gutters. The Causality address dock floats over the page on macOS 26 and
 later. Other builds place it in a compact bottom lane.
 
+## Address bar
+
+Clicking the address bar selects it; click again to place the cursor, drag to
+select, double-click for a word and triple-click for everything. Typing
+completes from bookmarks and history, with the added part selected. Standard
+editing, undo and redo shortcuts work, and a right-click offers cut, copy,
+paste, **Paste and go**, select all, undo and redo.
+
 ## Tabs
 
 Use **+** on the left tab panel to open a tab. The bottom **›** expands the rail to

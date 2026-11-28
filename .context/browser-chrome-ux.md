@@ -7,6 +7,9 @@
 - `src/browser/address.c` keeps CLI and native navigation validation separate
   from typed address-or-search routing. Search queries are UTF-8 byte encoded
   for DuckDuckGo when submitted.
+- The address field uses Causality's editing (`select_on_focus`), a context
+  menu, and inline completion from `browser_places_complete`; `window.c` keeps
+  the full address behind an accepted host completion.
 - The menu owns Start Page, copy address, page zoom, and preset theme commands.
   It fills the workspace when the area to the right of the rail is narrower
   than 566 logical pixels. Both layouts keep the native WebViews alive.

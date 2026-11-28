@@ -46,6 +46,11 @@ static const double session_save_delay = 2.0;
 
 enum { WINDOW_MIN_WIDTH = 480, WINDOW_MIN_HEIGHT = 360 };
 
+/* Commands in the address field's context menu, in display order. */
+static const char *address_menu[] = {
+    "Cut", "Copy", "Paste", "Paste and go", "-", "Select all", "Undo", "Redo",
+};
+
 static const int zoom_levels[] = {50, 67, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300};
 
 /** Owns one window's retained chrome, theme, and WebView state. */
@@ -79,6 +84,9 @@ typedef struct BrowserWindow {
     BrowserLibrary library;
     BrowserPasswords passwords;
     bool confirming_forget;
+    size_t typed_length;
+    char completion[CA_INPUT_TEXT_MAX];
+    char completion_url[CA_INPUT_TEXT_MAX];
     Ca_Label *status;
     BrowserSession restored;
     char application_name[128];
@@ -423,6 +431,10 @@ static void submit_address(BrowserWindow *browser, const char *text)
     if (!current_page(browser) || !text || !*text)
         return;
 
+    /* An accepted completion stands for the remembered address, including its scheme. */
+    if (*browser->completion && strcmp(text, browser->completion) == 0)
+        text = browser->completion_url;
+
     char url[CA_INPUT_TEXT_MAX];
     if (!browser_address_or_search(text, url, sizeof(url)) ||
         !ca_webview_load_url(current_page(browser), url)) {
@@ -537,6 +549,11 @@ static void on_frame(void *data)
     if (browser->menu_open)
         update_menu_layout(browser);
 
+    if (!ca_input_is_focused(browser->address)) {
+        browser->typed_length = 0;
+        browser->completion[0] = '\0';
+    }
+
     Ca_TextInput *input = ca_input_is_focused(browser->address) ? browser->address
         : ca_input_is_focused(browser->start_search) ? browser->start_search : NULL;
     if (input && (ca_input_key_pressed(input, CA_KEY_ENTER) ||
@@ -588,13 +605,60 @@ static void on_key(const Ca_Event *event, void *data)
     }
 }
 
-/** Switches the trailing address action to Go when text is edited. */
+/** Switches the trailing action to Go and completes forward typing from remembered pages. */
 static void on_address_edit(Ca_TextInput *input, void *data)
 {
-    (void)input;
     BrowserWindow *browser = data;
+    const char *text = ca_input_text(input);
+    size_t length = strlen(text);
+    /* One typed character, which may replace a selected completion or the whole field. */
+    bool extended = length == 1 ||
+        (length > browser->typed_length && length - browser->typed_length <= 4);
+    browser->typed_length = length;
+    if (!extended || !browser_places_complete(&browser->places, text, browser->completion,
+                                              browser->completion_url,
+                                              sizeof(browser->completion)) ||
+        !ca_input_complete(input, browser->completion))
+        browser->completion[0] = '\0';
+    else
+        /* The field keeps the typed capitalisation, so compare submissions against it. */
+        snprintf(browser->completion, sizeof(browser->completion), "%s", ca_input_text(input));
     browser->address_edited = true;
     update_address_action(browser);
+}
+
+/** Runs a command from the address field's context menu. */
+static void on_address_menu(int item, void *data)
+{
+    BrowserWindow *browser = data;
+    Ca_TextInput *input = browser->address;
+    switch (item) {
+    case 0: ca_input_command(input, CA_INPUT_COMMAND_CUT); break;
+    case 1: ca_input_command(input, CA_INPUT_COMMAND_COPY); break;
+    case 2: ca_input_command(input, CA_INPUT_COMMAND_PASTE); break;
+    case 3:
+        ca_input_command(input, CA_INPUT_COMMAND_SELECT_ALL);
+        ca_input_command(input, CA_INPUT_COMMAND_PASTE);
+        browser->completion[0] = '\0';
+        submit_address(browser, ca_input_text(input));
+        break;
+    case 5: ca_input_command(input, CA_INPUT_COMMAND_SELECT_ALL); break;
+    case 6: ca_input_command(input, CA_INPUT_COMMAND_UNDO); break;
+    case 7: ca_input_command(input, CA_INPUT_COMMAND_REDO); break;
+    default: break;
+    }
+}
+
+/** Focuses the address field before its context menu acts on the selection. */
+static void on_address_menu_open(float local_x, float local_y, float x, float y, void *data)
+{
+    (void)local_x;
+    (void)local_y;
+    (void)x;
+    (void)y;
+    BrowserWindow *browser = data;
+    if (!ca_input_is_focused(browser->address))
+        focus_address(browser);
 }
 
 /** Traverses to the preceding page in this WebView's history. */
@@ -907,6 +971,15 @@ static void build_toolbar(BrowserWindow *browser, const char *initial_url, bool 
         .on_change = on_address_edit,
         .change_data = browser,
         .disabled = !supported,
+        .select_on_focus = true,
+    });
+    ca_context_menu(&(Ca_CtxMenuDesc){
+        .items = address_menu,
+        .item_count = (int)(sizeof(address_menu) / sizeof(address_menu[0])),
+        .on_select = on_address_menu,
+        .select_data = browser,
+        .on_open = on_address_menu_open,
+        .open_data = browser,
     });
     browser->address_action = build_button(browser, CA_ICON_NF_COD_REFRESH, "icon-button",
                                            NULL, on_address_action, !supported);
@@ -938,7 +1011,9 @@ static void build_start_page(BrowserWindow *browser)
     ca_h1(&(Ca_TextDesc){.text = "Causality", .style = "start-title"});
     ca_div_begin(&(Ca_DivDesc){.direction = CA_HORIZONTAL, .style = "start-search"});
     ca_text(&(Ca_TextDesc){.text = CA_ICON_NF_COD_SEARCH, .style = "address-symbol"});
-    browser->start_search = ca_input(&(Ca_InputDesc){.placeholder = SEARCH_PLACEHOLDER, .style = "address"});
+    browser->start_search = ca_input(&(Ca_InputDesc){
+        .placeholder = SEARCH_PLACEHOLDER, .style = "address", .select_on_focus = true,
+    });
     build_button(browser, CA_ICON_NF_COD_ARROW_RIGHT, "icon-button search-go", "Go", on_start_search, false);
     ca_div_end();
     ca_div_end();
